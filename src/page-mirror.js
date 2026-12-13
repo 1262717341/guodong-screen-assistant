@@ -450,8 +450,151 @@ document.addEventListener("fullscreenchange", () => {
   fitCanvas();
 });
 
-/* 统一快捷键（v4.3.3 起全部改为 Alt 组合，单字母归还给手机打字）：
-   Alt+P 全屏 · Alt+O 静音 · Alt+M 镜像 · Alt+I 沉浸 · Alt+U 折叠 · Alt+X 停止 · Esc 退出沉浸/全屏。
+/* ---------- 可自定义快捷键（v5.0.3）：默认仍是 Alt 组合，控制页「页面设置 → 快捷键」里改 ---------- */
+const HOTKEY_STORE_KEY = "scrcpy-hotkeys-v1";
+const HOTKEY_ACTIONS = [
+  { id: "fullscreen", label: "全屏 / 退出全屏", def: { code: "KeyP", ctrl: false, alt: true, shift: false } },
+  { id: "mute", label: "声音开关", def: { code: "KeyO", ctrl: false, alt: true, shift: false } },
+  { id: "focus", label: "进入 / 退出沉浸", def: { code: "KeyI", ctrl: false, alt: true, shift: false } },
+  { id: "flip", label: "镜像翻转", def: { code: "KeyM", ctrl: false, alt: true, shift: false } },
+  { id: "rail", label: "折叠 / 展开工具轨", def: { code: "KeyU", ctrl: false, alt: true, shift: false } },
+  { id: "stop", label: "停止投屏", def: { code: "KeyX", ctrl: false, alt: true, shift: false } },
+];
+const HOTKEY_BY_ID = new Map(HOTKEY_ACTIONS.map((action) => [action.id, action]));
+
+function emptyHotkeys() {
+  const map = {};
+  HOTKEY_ACTIONS.forEach((action) => { map[action.id] = { ...action.def }; });
+  return map;
+}
+
+/** 只接受带修饰键的组合：单字母 / 单数字留给手机打字，否则会吞掉输入 */
+function validBinding(binding) {
+  if (!binding || typeof binding.code !== "string" || !binding.code) return false;
+  return !!(binding.alt || binding.ctrl || binding.shift);
+}
+
+function readHotkeys() {
+  const map = emptyHotkeys();
+  try {
+    const saved = JSON.parse(localStorage.getItem(HOTKEY_STORE_KEY) || "{}") || {};
+    HOTKEY_ACTIONS.forEach((action) => {
+      const binding = saved[action.id];
+      if (validBinding(binding)) {
+        map[action.id] = { code: binding.code, ctrl: !!binding.ctrl, alt: !!binding.alt, shift: !!binding.shift };
+      }
+    });
+  } catch { /* 存储损坏时整体回落默认组合 */ }
+  return map;
+}
+
+let hotkeys = readHotkeys();
+
+function writeHotkeys() {
+  try { localStorage.setItem(HOTKEY_STORE_KEY, JSON.stringify(hotkeys)); } catch { /* 隐私模式下仅本页生效 */ }
+}
+
+const HOTKEY_CODE_LABELS = {
+  Escape: "Esc", Space: "Space", Enter: "Enter", Tab: "Tab", Backspace: "Backspace", Delete: "Delete",
+  ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Home: "Home", End: "End",
+  Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\",
+  Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`",
+};
+
+function hotkeyCodeLabel(code) {
+  if (!code) return "?";
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit\d$/.test(code)) return code.slice(5);
+  if (/^Numpad\d$/.test(code)) return "小键盘" + code.slice(6);
+  return HOTKEY_CODE_LABELS[code] || code;
+}
+
+function hotkeyLabel(id) {
+  const binding = hotkeys[id];
+  if (!binding) return "";
+  const parts = [];
+  if (binding.ctrl) parts.push("Ctrl");
+  if (binding.alt) parts.push("Alt");
+  if (binding.shift) parts.push("Shift");
+  parts.push(hotkeyCodeLabel(binding.code));
+  return parts.join("+");
+}
+
+/** 键盘事件 → 稳定的 code；部分输入法 / 老浏览器只给 key，这里兜一层 */
+function hotkeyEventCode(e) {
+  if (e.code) return e.code;
+  const key = String(e.key || "");
+  if (/^[a-zA-Z]$/.test(key)) return "Key" + key.toUpperCase();
+  if (/^\d$/.test(key)) return "Digit" + key;
+  return key;
+}
+
+function matchHotkey(e) {
+  if (!e || e.metaKey) return null;
+  const code = hotkeyEventCode(e);
+  for (const action of HOTKEY_ACTIONS) {
+    const binding = hotkeys[action.id];
+    if (!binding || binding.code !== code) continue;
+    if (binding.ctrl !== e.ctrlKey || binding.alt !== e.altKey || binding.shift !== e.shiftKey) continue;
+    return action.id;
+  }
+  return null;
+}
+
+const HOTKEY_RUNNERS = {
+  fullscreen: () => toggleFullscreen(),
+  mute: () => $("btn-mute")?.click(),
+  focus: () => window.__appUI?.setFocus?.(),
+  flip: () => setViewFlip(),
+  rail: () => window.__appUI?.toggleRailDrawer?.(),
+  stop: () => $("btn-stop")?.click(),
+};
+
+/* 控制页（control.html 内联脚本）通过 window.__hotkeys 读写同一份配置，避免两处各存一套 */
+window.__hotkeys = {
+  actions: () => HOTKEY_ACTIONS.map((action) => ({ id: action.id, label: action.label })),
+  label: (id) => hotkeyLabel(id),
+  all: () => {
+    const out = {};
+    HOTKEY_ACTIONS.forEach((action) => { out[action.id] = hotkeyLabel(action.id); });
+    return out;
+  },
+  defaults: () => {
+    const out = {};
+    HOTKEY_ACTIONS.forEach((action) => { out[action.id] = { ...action.def }; });
+    return out;
+  },
+  /** 用一次按键事件重设某条快捷键，返回 { ok, error }，失败时原绑定保持不变 */
+  assign(id, e) {
+    if (!HOTKEY_BY_ID.has(id)) return { ok: false, error: "未知的快捷键" };
+    const code = hotkeyEventCode(e);
+    if (/^(Alt|Control|Shift|Meta)(Left|Right)$/.test(code)) {
+      return { ok: false, error: "请再按一个主键，例如 Alt+P、Ctrl+Shift+K" };
+    }
+    const next = { code, ctrl: !!e.ctrlKey, alt: !!e.altKey, shift: !!e.shiftKey };
+    if (code === "Escape" || code === "Esc") return { ok: false, error: "Esc 已用于退出沉浸 / 全屏" };
+    if (!validBinding(next)) return { ok: false, error: "至少需要 Alt / Ctrl / Shift 中的一个修饰键" };
+    if ((code === "KeyC" || code === "KeyV") && next.ctrl) return { ok: false, error: "Ctrl+C / Ctrl+V 已用于剪贴板" };
+    const clash = HOTKEY_ACTIONS.find((action) => {
+      if (action.id === id) return false;
+      const binding = hotkeys[action.id];
+      return binding && binding.code === code
+        && binding.ctrl === next.ctrl && binding.alt === next.alt && binding.shift === next.shift;
+    });
+    if (clash) return { ok: false, error: "这个组合已分配给「" + clash.label + "」" };
+    hotkeys = { ...hotkeys, [id]: next };
+    writeHotkeys();
+    return { ok: true };
+  },
+  reset(id) {
+    if (id && HOTKEY_BY_ID.has(id)) hotkeys = { ...hotkeys, [id]: { ...HOTKEY_BY_ID.get(id).def } };
+    else hotkeys = emptyHotkeys();
+    writeHotkeys();
+  },
+};
+
+/* 统一快捷键：默认 Alt+P 全屏 · Alt+O 静音 · Alt+M 镜像 · Alt+I 沉浸 · Alt+U 折叠 · Alt+X 停止，
+   可在「页面设置 → 快捷键」改成任意组合；Esc 固定用于退出沉浸 / 全屏。
    返回 true 表示该按键已被快捷键消费，调用方不得再把它当文本发往手机。 */
 function isFullscreenOn() {
   return !!document.fullscreenElement || !!$("mirror-layout")?.classList.contains("is-fullscreen");
@@ -483,17 +626,14 @@ async function escapeExit() {
 
 function handleShortcut(e) {
   if (e.repeat || e.defaultPrevented) return false;
-  const ui = window.__appUI;
-  // Alt 组合必须排在「Ctrl/Meta/Alt 一律放行」之前，否则永远进不来
-  if (e.altKey && !e.ctrlKey && !e.metaKey) {
-    switch (e.code) {
-      case "KeyP": e.preventDefault(); toggleFullscreen(); return true;
-      case "KeyO": e.preventDefault(); $("btn-mute")?.click(); return true;
-      case "KeyI": e.preventDefault(); ui?.setFocus?.(); return true;
-      case "KeyM": e.preventDefault(); setViewFlip(); return true;
-      case "KeyU": e.preventDefault(); ui?.toggleRailDrawer?.(); return true;
-      case "KeyX": e.preventDefault(); $("btn-stop")?.click(); return true;
-      default: return false;
+  // 自定义组合优先：命中哪条就执行哪条，Ctrl / Alt / Shift 全部按配置比对
+  const matched = matchHotkey(e);
+  if (matched) {
+    const run = HOTKEY_RUNNERS[matched];
+    if (run) {
+      e.preventDefault();
+      run();
+      return true;
     }
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
@@ -636,7 +776,7 @@ function setViewFlip(on) {
     syncFlipButtons(flipOn);
   }
   try { localStorage.setItem(FLIP_KEY, flipOn ? "1" : "0"); } catch { /* 隐私模式仅本页生效 */ }
-  toast(flipOn ? "镜像已开启" : "镜像已关闭", flipOn ? "画面左右翻转，再点一次或按 Alt+M 还原" : "");
+  toast(flipOn ? "镜像已开启" : "镜像已关闭", flipOn ? "画面左右翻转，再点一次或按 " + hotkeyLabel("flip") + " 还原" : "");
 }
 
 /** 电脑截屏:截取画面 → 保存到电脑「图片」→ 自动打开文件 */

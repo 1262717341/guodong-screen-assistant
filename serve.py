@@ -31,6 +31,8 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+import urllib.error
+import urllib.request
 from datetime import datetime
 
 WIRELESS_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wireless.log")
@@ -52,8 +54,15 @@ def wlog(msg: str) -> None:
 ROOT = Path(__file__).resolve().parent
 PORT = int(os.environ.get("PANDA_PORT", "8765"))
 BIND = "127.0.0.1"
-APP_VERSION = "5.0.2"
+APP_VERSION = "5.0.3"
 CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+# v5.0.3：页面设置里的「检测更新」走本地服务转发，避开浏览器直连 GitHub 的跨域/网络问题
+GITHUB_REPO = "1262717341/scrcpy-web-mirror"
+GITHUB_RELEASE_API = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
+GITHUB_RELEASES_PAGE = "https://github.com/%s/releases/latest" % GITHUB_REPO
+_update_lock = threading.Lock()
+_update_cache = {"at": 0.0, "data": None}
 
 # v4.2.3：应用名/图标解析的临时文件不再落到用户可见的 /sdcard，改放 shell 可写的临时目录。
 REMOTE_TEMP_DIR = "/data/local/tmp/scrcpy-web"
@@ -472,6 +481,86 @@ def json_response(handler: SimpleHTTPRequestHandler, code: int, payload: dict) -
     handler.send_header("Cache-Control", "no-store")
     handler.end_headers()
     handler.wfile.write(body)
+
+
+def _version_tuple(text) -> tuple:
+    nums = re.findall(r"\d+", str(text or ""))
+    return tuple(int(n) for n in nums[:4]) if nums else (0,)
+
+
+def check_github_update(force: bool = False) -> dict:
+    """读取 GitHub 最新 Release，判断是否需要更新；结果缓存 5 分钟，避免频繁打 API。"""
+    now = time.time()
+    with _update_lock:
+        cached = _update_cache.get("data")
+        if cached and not force and now - float(_update_cache.get("at") or 0) < 300:
+            return cached
+
+    result = {
+        "ok": True,
+        "reachable": True,
+        "current": APP_VERSION,
+        "latest": APP_VERSION,
+        "hasUpdate": False,
+        "repo": GITHUB_REPO,
+        "page": GITHUB_RELEASES_PAGE,
+        "download": "",
+        "downloadName": "",
+        "downloadSize": 0,
+        "publishedAt": "",
+        "notes": "",
+        "checkedAt": now,
+    }
+    req = urllib.request.Request(
+        GITHUB_RELEASE_API,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "scrcpy-web-mirror/" + APP_VERSION,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        result.update({"ok": False, "reachable": e.code not in (403, 404), "error": "GitHub 返回 %s" % e.code})
+        if e.code == 404:
+            result["error"] = "仓库还没有发布版本"
+            result["reachable"] = True
+        return result
+    except Exception as e:  # 断网 / 代理 / DNS 失败
+        result.update({"ok": False, "reachable": False, "error": "连接 GitHub 失败：%s" % (str(e) or e.__class__.__name__)})
+        return result
+
+    tag = str(payload.get("tag_name") or "").strip()
+    latest = tag[1:] if tag[:1] in ("v", "V") else tag
+    result["latest"] = latest or APP_VERSION
+    result["tag"] = tag
+    result["title"] = str(payload.get("name") or tag or "")
+    result["publishedAt"] = str(payload.get("published_at") or "")
+    result["page"] = str(payload.get("html_url") or GITHUB_RELEASES_PAGE)
+    result["notes"] = str(payload.get("body") or "")[:1500]
+
+    setup_asset = None
+    for asset in payload.get("assets") or []:
+        name = str(asset.get("name") or "")
+        url = str(asset.get("browser_download_url") or "")
+        if not url:
+            continue
+        if re.search(r"setup.*\.exe$", name, re.I):
+            setup_asset = asset
+            break
+        if setup_asset is None and name.lower().endswith(".exe"):
+            setup_asset = asset
+    if setup_asset:
+        result["download"] = str(setup_asset.get("browser_download_url") or "")
+        result["downloadName"] = str(setup_asset.get("name") or "")
+        result["downloadSize"] = int(setup_asset.get("size") or 0)
+
+    result["hasUpdate"] = _version_tuple(result["latest"]) > _version_tuple(APP_VERSION)
+    with _update_lock:
+        _update_cache["at"] = now
+        _update_cache["data"] = result
+    return result
 
 
 def _kill_pid(pid: int) -> bool:
@@ -1128,6 +1217,14 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "public, max-age=86400")
             self.end_headers()
             self.wfile.write(data)
+            return
+        if path == "/api/check-update":
+            qs = parse_qs(urlparse(self.path).query)
+            force = (qs.get("force") or [""])[0] in ("1", "true", "yes")
+            try:
+                json_response(self, 200, check_github_update(force))
+            except Exception as e:
+                json_response(self, 500, {"ok": False, "current": APP_VERSION, "error": str(e) or "检测更新失败"})
             return
         if path == "/api/status":
             json_response(self, 200, {

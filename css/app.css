@@ -358,6 +358,30 @@ body.mirroring .hud-live i { box-shadow: 0 0 10px color-mix(in srgb, var(--accen
 .sidebar-switch button svg { width: 17px; height: 17px; }
 .sidebar-switch button.active { border-color: color-mix(in srgb, var(--accent) 28%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); }
 .skin-preset:focus-visible, .sidebar-switch button:focus-visible, .color-control input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#skin-reset, #hotkey-reset { margin-top: 12px; }
+
+/* ===== 页面设置：自定义快捷键 ===== */
+.hotkey-list { display: flex; flex-direction: column; gap: 6px; }
+.hotkey-row { display: flex; min-height: 40px; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 6px 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.hotkey-name { min-width: 0; overflow: hidden; color: var(--ink-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.hotkey-key { flex: none; min-width: 96px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); font: 11px var(--mono); letter-spacing: .02em; text-align: center; cursor: pointer; }
+.hotkey-key:hover { border-color: color-mix(in srgb, var(--accent) 38%, transparent); color: var(--accent); }
+.hotkey-key.is-recording { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-family: inherit; }
+.hotkey-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hotkey-hint { margin: 8px 0 0; color: var(--ink-3); font-size: 11px; line-height: 1.6; }
+.hotkey-hint.is-error { color: #ff9a86; }
+
+/* ===== 页面设置：版本更新 ===== */
+.update-box { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); }
+.update-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--ink-3); font-size: 12px; }
+.update-line b { color: var(--ink); font: 12px var(--mono); }
+.update-line b.is-new { color: var(--accent); }
+.update-note { margin: 2px 0 0; color: var(--ink-3); font-size: 11px; line-height: 1.6; }
+.update-note.is-error { color: #ff9a86; }
+.update-note.is-ok { color: var(--ink-2); }
+.update-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
+.update-actions .btn { flex: 1 1 auto; justify-content: center; padding: 7px 10px; font-size: 12px; text-decoration: none; }
+.update-actions .btn[hidden] { display: none; }
 
 @media (min-width: 761px) {
   .app.sidebar-right .rail { right: 12px; left: auto; }

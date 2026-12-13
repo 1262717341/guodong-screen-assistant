@@ -16908,6 +16908,160 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
     if ($("fs-float")) $("fs-float").hidden = !on2;
     fitCanvas();
   });
+  var HOTKEY_STORE_KEY = "scrcpy-hotkeys-v1";
+  var HOTKEY_ACTIONS = [
+    { id: "fullscreen", label: "\u5168\u5C4F / \u9000\u51FA\u5168\u5C4F", def: { code: "KeyP", ctrl: false, alt: true, shift: false } },
+    { id: "mute", label: "\u58F0\u97F3\u5F00\u5173", def: { code: "KeyO", ctrl: false, alt: true, shift: false } },
+    { id: "focus", label: "\u8FDB\u5165 / \u9000\u51FA\u6C89\u6D78", def: { code: "KeyI", ctrl: false, alt: true, shift: false } },
+    { id: "flip", label: "\u955C\u50CF\u7FFB\u8F6C", def: { code: "KeyM", ctrl: false, alt: true, shift: false } },
+    { id: "rail", label: "\u6298\u53E0 / \u5C55\u5F00\u5DE5\u5177\u8F68", def: { code: "KeyU", ctrl: false, alt: true, shift: false } },
+    { id: "stop", label: "\u505C\u6B62\u6295\u5C4F", def: { code: "KeyX", ctrl: false, alt: true, shift: false } }
+  ];
+  var HOTKEY_BY_ID = new Map(HOTKEY_ACTIONS.map((action) => [action.id, action]));
+  function emptyHotkeys() {
+    const map = {};
+    HOTKEY_ACTIONS.forEach((action) => {
+      map[action.id] = { ...action.def };
+    });
+    return map;
+  }
+  function validBinding(binding) {
+    if (!binding || typeof binding.code !== "string" || !binding.code) return false;
+    return !!(binding.alt || binding.ctrl || binding.shift);
+  }
+  function readHotkeys() {
+    const map = emptyHotkeys();
+    try {
+      const saved = JSON.parse(localStorage.getItem(HOTKEY_STORE_KEY) || "{}") || {};
+      HOTKEY_ACTIONS.forEach((action) => {
+        const binding = saved[action.id];
+        if (validBinding(binding)) {
+          map[action.id] = { code: binding.code, ctrl: !!binding.ctrl, alt: !!binding.alt, shift: !!binding.shift };
+        }
+      });
+    } catch {
+    }
+    return map;
+  }
+  var hotkeys = readHotkeys();
+  function writeHotkeys() {
+    try {
+      localStorage.setItem(HOTKEY_STORE_KEY, JSON.stringify(hotkeys));
+    } catch {
+    }
+  }
+  var HOTKEY_CODE_LABELS = {
+    Escape: "Esc",
+    Space: "Space",
+    Enter: "Enter",
+    Tab: "Tab",
+    Backspace: "Backspace",
+    Delete: "Delete",
+    ArrowUp: "\u2191",
+    ArrowDown: "\u2193",
+    ArrowLeft: "\u2190",
+    ArrowRight: "\u2192",
+    Home: "Home",
+    End: "End",
+    Minus: "-",
+    Equal: "=",
+    BracketLeft: "[",
+    BracketRight: "]",
+    Backslash: "\\",
+    Semicolon: ";",
+    Quote: "'",
+    Comma: ",",
+    Period: ".",
+    Slash: "/",
+    Backquote: "`"
+  };
+  function hotkeyCodeLabel(code) {
+    if (!code) return "?";
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if (/^Digit\d$/.test(code)) return code.slice(5);
+    if (/^Numpad\d$/.test(code)) return "\u5C0F\u952E\u76D8" + code.slice(6);
+    return HOTKEY_CODE_LABELS[code] || code;
+  }
+  function hotkeyLabel(id) {
+    const binding = hotkeys[id];
+    if (!binding) return "";
+    const parts = [];
+    if (binding.ctrl) parts.push("Ctrl");
+    if (binding.alt) parts.push("Alt");
+    if (binding.shift) parts.push("Shift");
+    parts.push(hotkeyCodeLabel(binding.code));
+    return parts.join("+");
+  }
+  function hotkeyEventCode(e) {
+    if (e.code) return e.code;
+    const key = String(e.key || "");
+    if (/^[a-zA-Z]$/.test(key)) return "Key" + key.toUpperCase();
+    if (/^\d$/.test(key)) return "Digit" + key;
+    return key;
+  }
+  function matchHotkey(e) {
+    if (!e || e.metaKey) return null;
+    const code = hotkeyEventCode(e);
+    for (const action of HOTKEY_ACTIONS) {
+      const binding = hotkeys[action.id];
+      if (!binding || binding.code !== code) continue;
+      if (binding.ctrl !== e.ctrlKey || binding.alt !== e.altKey || binding.shift !== e.shiftKey) continue;
+      return action.id;
+    }
+    return null;
+  }
+  var HOTKEY_RUNNERS = {
+    fullscreen: () => toggleFullscreen(),
+    mute: () => $("btn-mute")?.click(),
+    focus: () => window.__appUI?.setFocus?.(),
+    flip: () => setViewFlip(),
+    rail: () => window.__appUI?.toggleRailDrawer?.(),
+    stop: () => $("btn-stop")?.click()
+  };
+  window.__hotkeys = {
+    actions: () => HOTKEY_ACTIONS.map((action) => ({ id: action.id, label: action.label })),
+    label: (id) => hotkeyLabel(id),
+    all: () => {
+      const out = {};
+      HOTKEY_ACTIONS.forEach((action) => {
+        out[action.id] = hotkeyLabel(action.id);
+      });
+      return out;
+    },
+    defaults: () => {
+      const out = {};
+      HOTKEY_ACTIONS.forEach((action) => {
+        out[action.id] = { ...action.def };
+      });
+      return out;
+    },
+    /** 用一次按键事件重设某条快捷键，返回 { ok, error }，失败时原绑定保持不变 */
+    assign(id, e) {
+      if (!HOTKEY_BY_ID.has(id)) return { ok: false, error: "\u672A\u77E5\u7684\u5FEB\u6377\u952E" };
+      const code = hotkeyEventCode(e);
+      if (/^(Alt|Control|Shift|Meta)(Left|Right)$/.test(code)) {
+        return { ok: false, error: "\u8BF7\u518D\u6309\u4E00\u4E2A\u4E3B\u952E\uFF0C\u4F8B\u5982 Alt+P\u3001Ctrl+Shift+K" };
+      }
+      const next = { code, ctrl: !!e.ctrlKey, alt: !!e.altKey, shift: !!e.shiftKey };
+      if (code === "Escape" || code === "Esc") return { ok: false, error: "Esc \u5DF2\u7528\u4E8E\u9000\u51FA\u6C89\u6D78 / \u5168\u5C4F" };
+      if (!validBinding(next)) return { ok: false, error: "\u81F3\u5C11\u9700\u8981 Alt / Ctrl / Shift \u4E2D\u7684\u4E00\u4E2A\u4FEE\u9970\u952E" };
+      if ((code === "KeyC" || code === "KeyV") && next.ctrl) return { ok: false, error: "Ctrl+C / Ctrl+V \u5DF2\u7528\u4E8E\u526A\u8D34\u677F" };
+      const clash = HOTKEY_ACTIONS.find((action) => {
+        if (action.id === id) return false;
+        const binding = hotkeys[action.id];
+        return binding && binding.code === code && binding.ctrl === next.ctrl && binding.alt === next.alt && binding.shift === next.shift;
+      });
+      if (clash) return { ok: false, error: "\u8FD9\u4E2A\u7EC4\u5408\u5DF2\u5206\u914D\u7ED9\u300C" + clash.label + "\u300D" };
+      hotkeys = { ...hotkeys, [id]: next };
+      writeHotkeys();
+      return { ok: true };
+    },
+    reset(id) {
+      if (id && HOTKEY_BY_ID.has(id)) hotkeys = { ...hotkeys, [id]: { ...HOTKEY_BY_ID.get(id).def } };
+      else hotkeys = emptyHotkeys();
+      writeHotkeys();
+    }
+  };
   function isFullscreenOn() {
     return !!document.fullscreenElement || !!$("mirror-layout")?.classList.contains("is-fullscreen");
   }
@@ -16936,35 +17090,13 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
   }
   function handleShortcut(e) {
     if (e.repeat || e.defaultPrevented) return false;
-    const ui = window.__appUI;
-    if (e.altKey && !e.ctrlKey && !e.metaKey) {
-      switch (e.code) {
-        case "KeyP":
-          e.preventDefault();
-          toggleFullscreen();
-          return true;
-        case "KeyO":
-          e.preventDefault();
-          $("btn-mute")?.click();
-          return true;
-        case "KeyI":
-          e.preventDefault();
-          ui?.setFocus?.();
-          return true;
-        case "KeyM":
-          e.preventDefault();
-          setViewFlip();
-          return true;
-        case "KeyU":
-          e.preventDefault();
-          ui?.toggleRailDrawer?.();
-          return true;
-        case "KeyX":
-          e.preventDefault();
-          $("btn-stop")?.click();
-          return true;
-        default:
-          return false;
+    const matched = matchHotkey(e);
+    if (matched) {
+      const run = HOTKEY_RUNNERS[matched];
+      if (run) {
+        e.preventDefault();
+        run();
+        return true;
       }
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return false;
@@ -17096,7 +17228,7 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       localStorage.setItem(FLIP_KEY, flipOn ? "1" : "0");
     } catch {
     }
-    toast(flipOn ? "\u955C\u50CF\u5DF2\u5F00\u542F" : "\u955C\u50CF\u5DF2\u5173\u95ED", flipOn ? "\u753B\u9762\u5DE6\u53F3\u7FFB\u8F6C\uFF0C\u518D\u70B9\u4E00\u6B21\u6216\u6309 Alt+M \u8FD8\u539F" : "");
+    toast(flipOn ? "\u955C\u50CF\u5DF2\u5F00\u542F" : "\u955C\u50CF\u5DF2\u5173\u95ED", flipOn ? "\u753B\u9762\u5DE6\u53F3\u7FFB\u8F6C\uFF0C\u518D\u70B9\u4E00\u6B21\u6216\u6309 " + hotkeyLabel("flip") + " \u8FD8\u539F" : "");
   }
   async function pcShot() {
     const blob = await mirror.snapshot();
