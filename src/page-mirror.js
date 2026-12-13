@@ -52,6 +52,7 @@ const ICONS = {
   "rot-l": '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12H8"/>',
   "rot-0": '<rect x="7" y="3" width="10" height="18" rx="2"/>',
   "rot-r": '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h6"/>',
+  "flip-h": '<rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5" stroke-dasharray="3 2"/><path d="M12 3v18" stroke-dasharray="1 3"/>',
   stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
   "fs-full": '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
 };
@@ -437,33 +438,68 @@ function setFsButtonLabel(onFs) {
   if (fsLbl) fsLbl.textContent = label;
 }
 
-/* 统一快捷键：H 全屏 · M 静音 · I/V 沉浸 · O 折叠 · Esc 退出沉浸 · Shift+Esc 停止。
+/* 浏览器原生 Esc 退出全屏时不会走 toggleFullscreen，这里统一同步类名/按钮/浮动条，
+   避免出现「已经退出全屏但仍按全屏布局渲染」 */
+document.addEventListener("fullscreenchange", () => {
+  const root = $("mirror-layout");
+  if (!root) return;
+  const on = !!document.fullscreenElement;
+  root.classList.toggle("is-fullscreen", on);
+  setFsButtonLabel(on);
+  if ($("fs-float")) $("fs-float").hidden = !on;
+  fitCanvas();
+});
+
+/* 统一快捷键（v4.3.3 起全部改为 Alt 组合，单字母归还给手机打字）：
+   Alt+P 全屏 · Alt+O 静音 · Alt+M 镜像 · Alt+I 沉浸 · Alt+U 折叠 · Alt+X 停止 · Esc 退出沉浸/全屏。
    返回 true 表示该按键已被快捷键消费，调用方不得再把它当文本发往手机。 */
+function isFullscreenOn() {
+  return !!document.fullscreenElement || !!$("mirror-layout")?.classList.contains("is-fullscreen");
+}
+
+/** 只退出全屏，不动沉浸态；浏览器原生全屏与纯 class 兜底两种状态都要清干净 */
+async function exitFullscreenOnly() {
+  const root = $("mirror-layout");
+  if (document.fullscreenElement) {
+    try { await document.exitFullscreen?.(); } catch { /* 已被浏览器退出 */ }
+  }
+  if (root) root.classList.remove("is-fullscreen");
+  setFsButtonLabel(false);
+  if ($("fs-float")) $("fs-float").hidden = true;
+  fitCanvas();
+}
+
+/** Esc：先关指南弹层，再一次性退出沉浸与全屏（两者常叠加开启，分步退会像按键失灵） */
+async function escapeExit() {
+  const guide = $("guide-panel");
+  if (guide && !guide.hidden) {
+    $("btn-guide-close")?.click();
+    return;
+  }
+  const ui = window.__appUI;
+  if (ui?.isFocus?.()) ui.setFocus(false);
+  if (isFullscreenOn()) await exitFullscreenOnly();
+}
+
 function handleShortcut(e) {
   if (e.repeat || e.defaultPrevented) return false;
-  if (e.key === "Escape" && e.shiftKey) {
-    e.preventDefault();
-    $("btn-stop")?.click();
-    return true;
+  const ui = window.__appUI;
+  // Alt 组合必须排在「Ctrl/Meta/Alt 一律放行」之前，否则永远进不来
+  if (e.altKey && !e.ctrlKey && !e.metaKey) {
+    switch (e.code) {
+      case "KeyP": e.preventDefault(); toggleFullscreen(); return true;
+      case "KeyO": e.preventDefault(); $("btn-mute")?.click(); return true;
+      case "KeyI": e.preventDefault(); ui?.setFocus?.(); return true;
+      case "KeyM": e.preventDefault(); setViewFlip(); return true;
+      case "KeyU": e.preventDefault(); ui?.toggleRailDrawer?.(); return true;
+      case "KeyX": e.preventDefault(); $("btn-stop")?.click(); return true;
+      default: return false;
+    }
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
-  const key = String(e.key || "").toLowerCase();
-  if (key === "h") { e.preventDefault(); toggleFullscreen(); return true; }
-  if (key === "m") { e.preventDefault(); $("btn-mute")?.click(); return true; }
-  const ui = window.__appUI;
-  if (key === "i" || key === "v") {
-    e.preventDefault();
-    ui?.setFocus?.();
-    return true;
-  }
-  if (key === "o") {
-    e.preventDefault();
-    ui?.toggleRailDrawer?.();
-    return true;
-  }
   if (e.key === "Escape") {
     e.preventDefault();
-    ui?.setFocus?.(false);
+    escapeExit().catch(() => {});
     return true;
   }
   return false;
@@ -527,19 +563,32 @@ function fitCanvas() {
     maxW = Math.max(120, rect.width - padX - GAP * 2);
     maxH = Math.max(120, rect.height - padY - GAP * 2);
   }
-  let dw = maxW;
-  let dh = dw / ratio;
-  if (dh > maxH) {
-    dh = maxH;
+  let dw;
+  let dh;
+  const rot = Number(canvas.dataset.rotate || 0) % 360;
+  if (rot === 90 || rot === 270) {
+    // 旋转 90°/270° 后可视外框宽高互换：按互换后的边长重新适配，避免画面溢出舞台
+    dh = Math.min(maxW, maxH / ratio);
     dw = dh * ratio;
+  } else {
+    dw = maxW;
+    dh = dw / ratio;
+    if (dh > maxH) {
+      dh = maxH;
+      dw = dh * ratio;
+    }
   }
-  const rot = Number(canvas.dataset.rotate || 0);
+  const flip = canvas.dataset.flip === "1";
   // 用精确像素尺寸,避免 contain 黑边导致点位偏差
   canvas.style.width = Math.round(dw) + "px";
   canvas.style.height = Math.round(dh) + "px";
   canvas.style.objectFit = "fill";
   canvas.style.transformOrigin = "center center";
-  canvas.style.transform = rot ? "rotate(" + rot + "deg)" : "none";
+  // scaleX 写在最左边 = 在屏幕空间做左右镜像；再叠加旋转，镜像轴始终是屏幕竖轴
+  const transforms = [];
+  if (flip) transforms.push("scaleX(-1)");
+  if (rot) transforms.push("rotate(" + rot + "deg)");
+  canvas.style.transform = transforms.length ? transforms.join(" ") : "none";
   positionHud(canvas);
 }
 
@@ -554,6 +603,40 @@ function setViewRotate(deg) {
   canvas.dataset.rotate = String(deg || 0);
   fitCanvas();
   toast(deg ? "画面旋转 " + deg + "°" : "画面已回正");
+}
+
+/* ---------- 镜像翻转：只改网页显示，不碰设备像素 ---------- */
+const FLIP_KEY = "scrcpy-monitor-flip";
+let flipOn = false;
+try { flipOn = localStorage.getItem(FLIP_KEY) === "1"; } catch { flipOn = false; }
+
+/** 同步抽屉与全屏浮动条上的「镜像」按钮高亮（两处共用 data-act="flip-h"） */
+function syncFlipButtons(on) {
+  document.querySelectorAll('[data-act="flip-h"]').forEach((btn) => {
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  });
+}
+
+/** 把当前镜像状态写到画布上；断线重连拿到新画布时也要重新贴一次 */
+function applyFlipToCanvas(canvas) {
+  if (!canvas) return;
+  if (flipOn) canvas.dataset.flip = "1";
+  else delete canvas.dataset.flip;
+  syncFlipButtons(flipOn);
+}
+
+function setViewFlip(on) {
+  flipOn = typeof on === "boolean" ? on : !flipOn;
+  const canvas = document.querySelector("#stage canvas");
+  if (canvas) {
+    applyFlipToCanvas(canvas);
+    fitCanvas();
+  } else {
+    syncFlipButtons(flipOn);
+  }
+  try { localStorage.setItem(FLIP_KEY, flipOn ? "1" : "0"); } catch { /* 隐私模式仅本页生效 */ }
+  toast(flipOn ? "镜像已开启" : "镜像已关闭", flipOn ? "画面左右翻转，再点一次或按 Alt+M 还原" : "");
 }
 
 /** 电脑截屏:截取画面 → 保存到电脑「图片」→ 自动打开文件 */
@@ -617,12 +700,14 @@ function runAct(act) {
     "rot-l": () => setViewRotate(270),
     "rot-0": () => setViewRotate(0),
     "rot-r": () => setViewRotate(90),
+    "flip-h": () => setViewFlip(),
     stop: () => $("btn-stop")?.click(),
     "fs-full": () => toggleFullscreen(),
   };
   const fn = map[act];
   if (!fn) return;
-  if (act !== "rot-l" && act !== "rot-0" && act !== "rot-r" && act !== "stop" && !ctrl) {
+  const viewOnly = act === "rot-l" || act === "rot-0" || act === "rot-r" || act === "flip-h" || act === "stop";
+  if (!viewOnly && !ctrl) {
     toast("请先连接设备");
     return;
   }
@@ -728,6 +813,18 @@ function bindKeyboardSink(controller, canvas) {
 
     // 快捷键优先：点过画面后焦点在 key-sink，H/M/I/V/O/Esc 仍应生效，不能再当文本发往手机
     if (handleShortcut(e)) return;
+
+    // Ctrl+C：让手机复制当前选中内容，再把手机剪贴板写进电脑（v4.3.3 新增）
+    if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
+      e.preventDefault();
+      clearTimeout(timer);
+      flush();
+      copySelectionToPc().catch((err) => {
+        logLine("error", "复制到电脑失败 " + String(err?.message || err));
+        toast("复制到电脑失败", String(err?.message || err));
+      });
+      return;
+    }
 
     // Ctrl+V：把电脑剪贴板内容送到手机
     if ((e.ctrlKey || e.metaKey) && (e.key === "v" || e.key === "V")) {
@@ -842,6 +939,7 @@ function bindControl(controller, canvas) {
   document.addEventListener("visibilitychange", _globalVis);
 
   bindKeyboardSink(controller, canvas);
+  applyFlipToCanvas(canvas);
   fitCanvas();
 }
 
@@ -1683,7 +1781,7 @@ all("[data-act]").forEach((el) => {
   handle.addEventListener("pointercancel", end);
 })();
 
-/* ---------- 中文输入：ADBKeyboard 输入法插件 ---------- */
+/* ---------- 中文输入：投屏输入助手（ADB 输入法 + 看门狗） ---------- */
 function imeAutoOn() {
   const box = $("ime-auto");
   if (box) return box.checked;
@@ -1741,17 +1839,28 @@ async function refreshImeStatus() {
     const st = await textInput.status();
     const inUse = st.current === ADB_IME_ID;
     if (!st.installed) {
-      label.textContent = "中文输入：未安装插件";
-      if (setup) { setup.disabled = false; setup.hidden = false; setup.textContent = "安装中文输入插件"; }
+      // 手机上可能还留着旧上游 ADBKeyboard（包名 com.android.adbkeyboard）：装新版前要清掉
+      label.textContent = st.legacyInstalled
+        ? "中文输入：检测到旧版 ADBKeyboard（将先卸载）"
+        : "中文输入：未安装插件";
+      if (setup) {
+        setup.disabled = false;
+        setup.hidden = false;
+        setup.textContent = st.legacyInstalled ? "卸载旧版并安装" : "安装中文输入插件";
+      }
+    } else if (st.outdated) {
+      // 上游旧包（versionCode 2）没有切换工具条与看门狗，必须升级
+      label.textContent = "中文输入：插件需升级（旧版无切换工具条）";
+      if (setup) { setup.disabled = false; setup.hidden = false; setup.textContent = "升级投屏输入助手"; }
     } else if (!st.enabled) {
       label.textContent = "中文输入：插件未启用";
       if (setup) { setup.disabled = false; setup.hidden = false; setup.textContent = "启用插件"; }
     } else if (inUse) {
-      label.textContent = "中文输入：使用中（ADB 输入法）";
+      label.textContent = "中文输入：使用中（投屏输入助手）";
       if (setup) { setup.disabled = true; setup.hidden = true; }
     } else {
       label.textContent = "中文输入：可用";
-      if (setup) { setup.disabled = false; setup.hidden = false; setup.textContent = "切换到 ADB 输入法"; }
+      if (setup) { setup.disabled = false; setup.hidden = false; setup.textContent = "切换到投屏输入助手"; }
     }
     if (restore) restore.hidden = !inUse;
   } catch (e) {
@@ -1763,11 +1872,19 @@ async function refreshImeStatus() {
 async function ensureChineseInput({ interactive = false } = {}) {
   if (!textInput) throw new Error("请先连接设备");
   let st = await textInput.status();
-  if (!st.installed) {
-    if (interactive && !confirm("中文输入需要在手机上装一个开源输入法插件 ADBKeyboard（约 18KB，GPL-2.0）。安装并启用？")) {
+  const needInstall = !st.installed || st.outdated;
+  // 已装旧版（上游 ADBKeyboard 是 versionCode 2）或者残留旧包，都要先清掉再装新版
+  if (needInstall) {
+    const tip = st.legacyInstalled
+      ? "手机上还有旧版 ADBKeyboard，会先卸载它再装新版，装完启用。继续？"
+      : "中文输入需要在手机上装「投屏输入助手」（ADB 输入法，约 18KB，GPL-2.0）——它自带断联看门狗，断线后会自动把输入法切回去。安装并启用？";
+    if (interactive && !confirm(tip)) {
       throw new Error("已取消安装中文输入插件");
     }
-    toast("正在安装中文输入插件", "约 18KB，只会用来把电脑上的字送进手机输入框");
+    toast(
+      st.installed ? "正在升级中文输入插件" : st.legacyInstalled ? "正在替换旧版 ADBKeyboard" : "正在安装中文输入插件",
+      st.installed ? "旧版没有切换工具条，正在替换为新版" : st.legacyInstalled ? "先卸载 com.android.adbkeyboard，再装投屏输入助手" : "约 18KB，只会用来把电脑上的字送进手机输入框"
+    );
     const blob = await textInput.fetchBundle();
     await textInput.installFromBundle(blob, (p) => {
       if (p?.phase === "install") toast("正在安装插件", "APK 已推送，正在安装…");
@@ -1778,18 +1895,28 @@ async function ensureChineseInput({ interactive = false } = {}) {
     });
     st = await textInput.status();
     if (!st.installed) throw new Error("插件安装后仍未检测到，请重试");
+    if (st.outdated) throw new Error("插件版本仍是旧的，请手动卸载 ADBKeyboard 后重试");
+  } else if (st.legacyInstalled) {
+    // 新版已装好但旧包还留着：顺手清掉，避免两个输入法在列表里并存
+    try {
+      await textInput.uninstallLegacy();
+    } catch {
+      /* 清理失败不影响使用 */
+    }
   }
+  // 断联看门狗要靠写系统设置把输入法改回去，装好后补一次授权（已授权会直接成功）
+  await textInput.grantSecureSettings();
   if (!st.enabled) await textInput.enable();
   const wasActive = !!st.active;
   await textInput.activate();
   await refreshImeStatus();
   if (!wasActive && textInput.active) {
-    toast("中文输入已就绪", "手机已切到 ADB 输入法；不用时点「恢复手机输入法」");
+    toast("中文输入已就绪", "手机已切到投屏输入助手；不用时点「恢复手机输入法」");
   }
   return true;
 }
 
-/** 发送一段文字：ASCII 走 scrcpy 注键，非 ASCII 走 ADBKeyboard */
+/** 发送一段文字：ASCII 走 scrcpy 注键，非 ASCII 走投屏输入助手 */
 async function sendTextSmart(text, { interactive = false } = {}) {
   const body = String(text ?? "");
   if (!body || !ctrl) return false;
@@ -2047,6 +2174,37 @@ on("btn-dev2pc", "click", async () => {
   }
 });
 
+/* Ctrl+C：手机端复制 → 读手机剪贴板 → 写进电脑剪贴板。
+   复制是异步的，copySelection() 内部已带 700/900ms 两段等待与 KEYCODE_COPY → Ctrl+C 兜底。 */
+async function copySelectionToPc() {
+  if (!ctrl) {
+    toast("请先连接设备");
+    return;
+  }
+  const text = await ctrl.copySelection();
+  if (text == null) {
+    toast("未读到手机剪贴板", "请先在手机上选中文字，再按 Ctrl+C");
+    return;
+  }
+  if (!text) {
+    toast("手机剪贴板为空", "选中的内容可能还没复制到剪贴板");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (err) {
+    const box = $("clipboard-input");
+    if (box) box.value = text;
+    toast("浏览器拒绝写入剪贴板", "内容已放进「文本输入」框，可手动复制");
+    logLine("warn", "clipboard copy write denied: " + String(err?.message || err));
+    return;
+  }
+  const box = $("clipboard-input");
+  if (box) box.value = text;
+  toast("已复制手机内容到电脑", clipPreview(text));
+  logLine("ok", "clipboard copy len=" + text.length);
+}
+
 /* ---------- 全屏悬浮条文本框 ---------- */
 (function bindFsInput() {
   const box = $("fs-input");
@@ -2152,6 +2310,8 @@ window.addEventListener("pagehide", () => {
 (async () => {
   applySettings(loadSettings());
   bindSettingsSaver();
+  // 按钮回显上次的镜像选择；画布要等连上设备才有，届时在 bindControl 里贴状态
+  syncFlipButtons(flipOn);
   try {
     const d = await new AdbMirror({ stage: $("stage") }).diagnose();
     logLine(

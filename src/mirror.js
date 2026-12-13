@@ -145,27 +145,12 @@ function patchV5AudioMeta(options) {
     });
   options.parseAudioStreamMetadata = createV5AudioMetaParser(codec, makeStream);
 }
-/** 手机端看门狗：唯一职责是「无线会话失联后回收 scrcpy」，状态文件都放在 tmp 目录 */
-const GUARD_PATH = "/data/local/tmp/panda_guard.sh";
-const GUARD_LOG = "/data/local/tmp/panda_guard.log";
-const GUARD_HB = "/data/local/tmp/panda_hb";
-const GUARD_RUN = "/data/local/tmp/panda_run";
-/** 投屏前系统设置快照：由手机端看门狗在失联时自恢复，覆盖拔线/断网后 ADB 通道已死的场景 */
-const SETTINGS_SNAPSHOT = "/data/local/tmp/panda_settings";
-/** 输入法恢复目标（无快照时的兜底）：ADBKeyboard 之外的第一个已启用输入法 */
-const ADB_KEYBOARD_ID = "com.android.adbkeyboard/.AdbIME";
-
 /**
- * 看门狗判据只有两条，够用且不会误杀：
- *  1) 心跳过期：页面每 2 秒通过已建立的 ADB 通道喂一次，5 秒没更新才算死。
- *     写心跳这个动作本身就是链路探活 —— 写得进去说明通道还活着。
- *     心跳周期(2s)远小于判定阈值(5s)，留 3 秒抖动余量，不会把正常投屏误杀。
- *  2) Wi-Fi 的 IPv4 地址连续 2 次消失（关 Wi-Fi / 掉线）：确定事实，直接动手。
- * 不再 ping 网关、不再数 TCP ESTABLISHED、不再按端口猜状态。
+ * 看门狗已迁到手机端「投屏输入助手」App（WatchdogService）：
+ * 网页只负责每 2 秒广播一次心跳 com.scrcpy.ime.HEARTBEAT（带投屏前的输入法与息屏时间），
+ * 插件 5 秒收不到心跳就把输入法/息屏时间恢复回去。电脑端不再往手机写脚本、快照、心跳文件。
  */
-const GUARD_STALE = 5;
-/** 从没见过心跳时的自退/回收时间（秒）：布防前一定会先写一次心跳，读不到就是异常，按失联处理 */
-const GUARD_IDLE_EXIT = 20;
+const ADB_KEYBOARD_ID = "com.scrcpy.imeassistant/.AdbIME";
 
 /** 净音量不变的音频路由刷新：抬一格再原样写回，不改用户音量、不弹 UI */
 const AUDIO_ROUTE_CMD =
@@ -175,14 +160,10 @@ const AUDIO_ROUTE_CMD =
   "media volume --stream 3 --set $((v+1)) >/dev/null 2>&1; " +
   'media volume --stream 3 --set $v >/dev/null 2>&1; fi; true';
 
-/** 每轮无线会话一个短号：看门狗据此判断「自己是否已被新会话替换」，避免旧狗误杀新会话 */
+/** 每轮投屏一个短号，只作为心跳里的会话标识，插件用来区分新旧会话 */
 function newGuardSession() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
-
-/** 心跳 / 运行标记按会话隔离：另一个窗口或上一轮会话写自己的文件，影响不到本轮判断 */
-const guardHbPath = (session) => GUARD_HB + "." + session;
-const guardRunPath = (session) => GUARD_RUN + "." + session;
 
 /**
  * pkill 的模式用「方括号」写法：[c]om.foo 能匹配 com.foo，
@@ -705,10 +686,8 @@ export class AdbMirror {
     if (!this.adb) return "";
     const cmd =
       'echo "[scrcpy 进程]"; ps -A 2>/dev/null | grep "[c]om.genymobile.scrcpy" || echo "无"; ' +
-      'echo "[看门狗进程]"; ps -A 2>/dev/null | grep "[p]anda_guard.sh" || echo "无"; ' +
       'echo "[媒体音量/静音/路由]"; dumpsys audio 2>/dev/null | grep -iE "streamVolume|STREAM_MUSIC|muted|device=" | head -20; ' +
-      'echo "[勿扰 zen_mode]"; settings get global zen_mode 2>/dev/null; ' +
-      'echo "[看门狗日志]"; tail -n 8 ' + GUARD_LOG + ' 2>/dev/null || echo "无"';
+      'echo "[勿扰 zen_mode]"; settings get global zen_mode 2>/dev/null';
     return String((await this.deviceShell(cmd, 15000)) || "").trim();
   }
 
@@ -783,9 +762,9 @@ export class AdbMirror {
   /**
    * 连接恢复 / 手动重新连接时，先把上一次未恢复干净的强制常亮补回用户原值。
    *
-   * 必须在 snapshotDeviceSettings() 之前调用：否则快照会把残留的常亮值当成
-   * “投屏前原值”写进手机端 /data/local/tmp/panda_settings，之后手机端看门狗
-   * 失联自恢复时又会写回这个常亮值 —— 这就是「重连后锁屏时间有时不正确」的根因。
+   * 必须在 snapshotDeviceSettings() 之前调用：否则会把残留的常亮值当成
+   * “投屏前原值”记下来，之后插件看门狗失联恢复时又会写回这个常亮值 ——
+   * 这就是「重连后锁屏时间有时不正确」的根因。
    *
    * 判定用「当前值与快照不一致」，不能用 >= 2000000000：MIUI 等 ROM 会把
    * 2147483647 截断成 600000（10 分钟），旧判定会把截断后的常亮值误当用户原值。
@@ -863,10 +842,9 @@ export class AdbMirror {
   }
 
   /**
-   * 把投屏前的系统设置快照写入手机端文件，供看门狗在失联时自恢复。
-   * 关键点：此刻 ADB 通道还活着，且必须在 applyWirelessAwake / 输入法切换之前调用，
-   * 读到的是用户投屏前的真实值。拔线/断网后 PC 端再无通道，只有手机端能执行恢复。
-   * 文件内容是可被 sh `.` 直接 source 的 KEY=VALUE，值来自系统命令，均为安全字符。
+   * 记录投屏前的系统设置（输入法 + 息屏时间），随心跳发给手机端插件，
+   * 由插件的 WatchdogService 在失联 5 秒后自行恢复。
+   * 必须在 applyWirelessAwake / 输入法切换之前调用，读到的是用户投屏前的真实值。
    */
   async snapshotDeviceSettings() {
     if (!this.adb) return false;
@@ -884,39 +862,21 @@ export class AdbMirror {
       const ime = (/IME=(.*)/.exec(out) || [])[1]?.trim() || "";
       const timeout = (/TIMEOUT=(\d+)/.exec(out) || [])[1] || "";
       if (!ime && !timeout) {
-        this.onLog("设置快照读取为空，看门狗将无法自恢复输入法/息屏时间");
+        this.onLog("读取投屏前设置失败，插件看门狗将无法恢复输入法/息屏时间");
         return false;
       }
-      // 写入手机端：只保留安全字符，避免注入（输入法 id 仅含字母数字点斜杠下划线冒号）
-      const safeIme = ime.replace(/[^A-Za-z0-9._\/:]/g, "");
-      const safeTimeout = /^\d+$/.test(timeout) ? timeout : "";
-      const body = "IME=" + safeIme + "\nTIMEOUT=" + safeTimeout + "\n";
-      let bin = "";
-      const bytes = new TextEncoder().encode(body);
-      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-      const b64 = btoa(bin);
-      await this.deviceShell(
-        "echo '" + b64 + "' | base64 -d > " + SETTINGS_SNAPSHOT + " 2>/dev/null; true",
-        6000
-      );
+      // 只保留安全字符，避免拼进 adb shell 时被注入（输入法 id 仅含字母数字点斜杠下划线冒号）
+      this._snapIme = ime.replace(/[^A-Za-z0-9._\/:]/g, "");
+      this._snapTimeout = /^\d+$/.test(timeout) ? timeout : "";
       this.onLog(
-        "已保存设置快照到手机（输入法 " + (safeIme || "未知") + " / 息屏 " +
-          (safeTimeout ? Math.round(Number(safeTimeout) / 1000) + "秒" : "未知") + "）"
+        "已记录投屏前设置（输入法 " + (this._snapIme || "未知") + " / 息屏 " +
+          (this._snapTimeout ? Math.round(Number(this._snapTimeout) / 1000) + "秒" : "未知") +
+          "），失联后由手机端插件恢复"
       );
       return true;
     } catch (e) {
-      this.onLog("设置快照保存失败 " + (e?.message || e));
+      this.onLog("记录投屏前设置失败 " + (e?.message || e));
       return false;
-    }
-  }
-
-  /** 正常停止成功后清除手机端快照，避免看门狗后续误恢复 */
-  async clearDeviceSettingsSnapshot() {
-    if (!this.adb) return;
-    try {
-      await this.deviceShell("rm -f " + SETTINGS_SNAPSHOT + " 2>/dev/null; true", 5000);
-    } catch {
-      /* ignore */
     }
   }
 
@@ -954,169 +914,22 @@ export class AdbMirror {
   }
 
   /**
-   * 手机端看门狗（v4.0.12 起重新收敛为单一职责）：
-   *
-   *   无线会话失联  →  结束手机端 scrcpy、释放音频采集  →  自己退出
-   *
-   * 它不重连、不改用户的勿扰/音量设置、不猜网络状态。
-   * 为什么必须由手机自己动手：手机主动关 Wi-Fi 时电脑根本连不上手机，
-   * 任何远程清理都会失败；而断网后 scrcpy 的 socket 会被内核挂住十几分钟，
-   * 进程不会自己退出、音频采集一直被占着 —— 这就是断网后手机长期没声音的根因。
-   *
-   * 判据只有两条（见文件顶部 GUARD_STALE 注释）：心跳过期、Wi-Fi 地址消失。
-   * 布防只占一个 adb 往返（写脚本 → 语法校验 → 置一次心跳 → 起进程 → 回读运行标记），
-   * 并且与 scrcpy 启动并行执行，不再拖慢连接。
+   * 给手机端「投屏输入助手」喂心跳（2 秒一次）：
+   * 广播 session / ime / timeout，插件 5 秒收不到就自行恢复输入法与息屏时间。
+   * 这条广播能否发出去本身就是链路探活。
    */
-  async deployAudioGuard() {
-    if (!this.adb) return false;
-    const session = this._guardSession || (this._guardSession = newGuardSession());
-    const body = this._guardScript(session);
-    const bytes = new TextEncoder().encode(body);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-    const b64 = btoa(bin);
-    const cmd =
-      "echo '" + b64 + "' | base64 -d > " + GUARD_PATH + "; " +
-      "chmod 755 " + GUARD_PATH + " 2>/dev/null; " +
-      "sh -n " + GUARD_PATH + " 2>/dev/null || { echo GUARD_SYNTAX_FAIL; exit 0; }; " +
-      "echo \"$(date +%s) " + session + "\" > " + guardHbPath(session) + "; " +
-      "( nohup sh " + GUARD_PATH + " " + session + " </dev/null >/dev/null 2>&1 & ); " +
-      // 轮询判活：设备忙时 sh 起来可能要 1 秒多，固定 sleep 会误报「未启动」
-      "ok=0; i=0; while [ $i -lt 8 ]; do " +
-      "now=$(date +%s); r=$(cat " + guardRunPath(session) + " 2>/dev/null); r=${r%% *}; " +
-      'case "$r" in ""|*[!0-9]*) ;; *) if [ $((now-r)) -lt 25 ]; then ok=1; break; fi ;; esac; ' +
-      "i=$((i+1)); sleep 0.3; done; " +
-      'if [ $ok -eq 1 ]; then echo GUARD_ALIVE; else echo GUARD_DEAD; fi; ' +
-      "tail -n 2 " + GUARD_LOG + " 2>/dev/null";
-
-    const out = String((await this.deviceShell(cmd, 12000)) || "").trim();
-    if (/GUARD_SYNTAX_FAIL/.test(out)) {
-      this.onLog("看门狗脚本语法校验失败，已跳过布防（不影响本轮投屏）");
-      return false;
-    }
-    const alive = /GUARD_ALIVE/.test(out);
-    const tail = out
-      .split(/\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.startsWith("["))
-      .join(" | ");
-    if (alive) {
-      this.onLog(
-        "看门狗已布防：心跳 2s/次，失联超过 " + GUARD_STALE + "s 自动回收 scrcpy" +
-          (tail ? "；手机日志 " + tail : "")
-      );
-    } else {
-      this.onLog("看门狗未能启动。诊断回显：" + (out.replace(/\s*\n\s*/g, " | ") || "无输出"));
-    }
-    return alive;
-  }
-
-  /** 看门狗脚本正文（单独抽出来，方便本地仿真验证） */
-  _guardScript(session) {
-    const lines = [
-      "#!/system/bin/sh",
-      "# 单一职责：无线会话失联 -> 结束 scrcpy、释放音频采集 -> 退出。",
-      "# 不重连、不改勿扰/音量、不猜网络；判据只有「心跳过期」与「Wi-Fi 地址消失」。",
-      'SESSION="' + session + '"',
-      "HB=" + guardHbPath(session),
-      "RUN=" + guardRunPath(session),
-      "LOG=" + GUARD_LOG,
-      "STALE=" + String(GUARD_STALE),
-      "IDLE=" + String(GUARD_IDLE_EXIT),
-      'log() { echo "[$(date +%H:%M:%S)] $*" >> "$LOG"; }',
-      'log "guard start session=$SESSION stale=${STALE}s"',
-      "IFACE=$(ip link 2>/dev/null | sed -n 's/^[0-9]*: \\(wlan[^:]*\\):.*/\\1/p' | head -n 1)",
-      'if [ -z "$IFACE" ]; then IFACE=wlan0; fi',
-      "had_ip=0; lost=0; tick=0; hb_seen=0",
-      "while :; do",
-      "  now=$(date +%s)",
-      "  tick=$((tick+1))",
-      // 运行标记：第一轮立即写一次（宿主要靠它判断有没有起来），之后每 10 轮（约 10 秒）一次
-      '  if [ "$tick" -le 1 ] || [ $((tick % 10)) -eq 0 ]; then echo "$now $SESSION" > "$RUN"; fi',
-      '  hb=$(cat "$HB" 2>/dev/null)',
-      "  hb_ts=${hb%% *}",
-      "  hb_sess=${hb#* }",
-      // 新会话接手：立刻退场，绝不动新会话的 scrcpy
-      '  if [ -n "$hb_sess" ] && [ "$hb_sess" != "$hb" ] && [ "$hb_sess" != "$SESSION" ]; then',
-      '    log "superseded by $hb_sess, exit"; exit 0',
-      "  fi",
-      '  case "$hb_ts" in ""|*[!0-9]*) hb_ts="";; esac',
-      '  if [ -n "$hb_ts" ]; then hb_seen=1; fi',
-      // Wi-Fi 地址消失是确定事实：连续 2 次（约 4 秒）即判定，不必等心跳过期
-      '  if ip -4 addr show "$IFACE" 2>/dev/null | grep -q "inet "; then',
-      "    had_ip=1; lost=0",
-      "  else",
-      '    [ "$had_ip" -eq 1 ] && lost=$((lost+1))',
-      "  fi",
-      '  dead=0; why=""',
-      '  if [ "$lost" -ge 2 ]; then dead=1; why="wifi ip gone x$lost"; fi',
-      '  if [ -n "$hb_ts" ]; then',
-      "    age=$((now - hb_ts))",
-      '    if [ "$age" -gt "$STALE" ]; then dead=1; why="heartbeat ${age}s stale"; fi',
-      "  fi",
-      // 布防前一定先写心跳：读不到就是异常（写失败 / 文件被清），按失联处理，别让手机哑着
-      '  if [ "$hb_seen" -eq 0 ] && [ "$tick" -ge $((IDLE / 2)) ]; then dead=1; why="no heartbeat in ${IDLE}s"; fi',
-      '  if [ "$dead" -eq 1 ]; then',
-      '    log "session dead ($why) -> release scrcpy"',
-      '    pkill -TERM -f "[c]om.genymobile.scrcpy" 2>/dev/null',
-      "    sleep 1",
-      '    pkill -9 -f "[c]om.genymobile.scrcpy" 2>/dev/null',
-      '    pkill -9 -f "[a]pp_process.*scrcpy" 2>/dev/null',
-      // 只做净音量不变的「路由刷新」：不动勿扰、不按键、不改用户音量
-      "    " + AUDIO_ROUTE_CMD,
-      // 恢复投屏前改过的系统设置：输入法 + 息屏时间。
-      // 这是失联后 PC 端通道已死时唯一的恢复途径（拔线/断网都覆盖）。
-      // 快照文件在投屏启动时写入，恢复成功即删除，保证幂等、不误伤新会话。
-      '    if [ -f "' + SETTINGS_SNAPSHOT + '" ]; then',
-      '      . "' + SETTINGS_SNAPSHOT + '" 2>/dev/null',
-      '      if [ -n "$IME" ]; then ime set "$IME" >/dev/null 2>&1; fi',
-      '      case "$TIMEOUT" in',
-      '        ""|*[!0-9]*) ;;',
-      '        *) settings put system screen_off_timeout "$TIMEOUT" >/dev/null 2>&1 ;;',
-      "      esac",
-      '      rm -f "' + SETTINGS_SNAPSHOT + '" 2>/dev/null',
-      '      log "restored settings ime=$IME timeout=$TIMEOUT"',
-      "    fi",
-      '    remain=$(ps -A 2>/dev/null | grep -c "[c]om.genymobile.scrcpy")',
-      '    log "released remain=$remain"',
-      "    exit 0",
-      "  fi",
-      // 检查粒度 1 秒：判定阈值 5 秒时能精确到秒级，不因粗粒度循环拖到 6~8 秒
-      "  sleep 1",
-      "done",
-    ];
-    return lines.join("\n");
-  }
-
-  async isAudioGuardAlive() {
-    if (!this.adb || !this._guardSession) return false;
-    // 用运行标记判活：ps 在 Android 上只显示进程名、匹配不到脚本参数（v3.0.12 的误报根因）
-    const out = await this.deviceShell(
-      "now=$(date +%s); r=$(cat " + guardRunPath(this._guardSession) + " 2>/dev/null); r=${r%% *}; " +
-        'case "$r" in ""|*[!0-9]*) echo DEAD ;; *) [ $((now-r)) -lt 25 ] && echo ALIVE || echo DEAD ;; esac',
-      5000
-    );
-    return /ALIVE/.test(String(out || "").trim());
-  }
-
-  /** 读回手机端看门狗日志（末尾若干行），用于确认它有没有真的跑起来 */
-  async readAudioGuardLog(lines = 8) {
-    if (!this.adb) return "";
-    const out = await this.deviceShell(
-      "tail -n " + lines + " " + GUARD_LOG + " 2>/dev/null",
-      5000
-    );
-    return String(out || "").trim();
-  }
-
-  /** 给手机端看门狗喂心跳：写入「本地时间戳 + 会话号」，写成功即证明通道还活着 */
   async heartbeat() {
-    if (!this.adb || !this._guardSession) return false;
+    if (!this.adb) return false;
+    const s = this._guardSession || (this._guardSession = newGuardSession());
+    const ime = String(this._snapIme || "").replace(/[^A-Za-z0-9._\/:]/g, "");
+    const timeout = /^\d+$/.test(String(this._snapTimeout || "")) ? String(this._snapTimeout) : "";
+    const cast =
+      "am broadcast -a com.scrcpy.ime.HEARTBEAT --es session " + s +
+      (ime ? " --es ime " + ime : "") +
+      (timeout ? " --ei timeout " + timeout : "") +
+      " >/dev/null 2>&1";
     try {
-      await this.deviceShell(
-        "echo \"$(date +%s) " + this._guardSession + "\" > " + guardHbPath(this._guardSession),
-        5000
-      );
+      await this.deviceShell(cast + "; true", 5000);
       return true;
     } catch {
       return false;
@@ -1127,7 +940,7 @@ export class AdbMirror {
   startGuardHeartbeat() {
     this.stopGuardHeartbeat();
     if (this._wirelessTarget) return; // 无线已有 Worker 心跳
-    // 2 秒/次，与看门狗 GUARD_STALE=5s 配套：留 3 秒抖动余量，避免误杀
+    // 2 秒/次，与插件看门狗 5 秒判定配套：留 3 秒抖动余量，避免误判断线
     this._guardHeartbeatTimer = setInterval(() => {
       if (this.running) void this.heartbeat();
     }, 2000);
@@ -1140,27 +953,16 @@ export class AdbMirror {
     }
   }
 
-  async stopAudioGuard() {
-    if (!this.adb) return;
-    await this.deviceShell(
-      'pkill -TERM -f "[p]anda_guard.sh" 2>/dev/null; sleep 0.3; ' +
-        'pkill -9 -f "[p]anda_guard.sh" 2>/dev/null; true',
-      5000
-    );
-  }
-
   /**
-   * 主动收尾（停止投屏 / 断线后仍能连上手机时）：看门狗退场 + scrcpy 结束 + 路由刷新。
-   * 一次 shell 跑完，替换原来 stopAudioGuard → kill（含 2 次 sleep）→ refresh 的串行往返。
+   * 主动收尾（停止投屏 / 断线后仍能连上手机时）：scrcpy 结束 + 路由刷新。
+   * 输入法/息屏时间已在这之前由 restoreWirelessAwake / 插件恢复。
    */
   async releaseSessionOnDevice() {
     if (!this.adb) return false;
     this._guardSession = "";
     const out = String(
       (await this.deviceShell(
-        'pkill -TERM -f "[p]anda_guard.sh" 2>/dev/null; ' +
-          'pkill -TERM -f "[c]om.genymobile.scrcpy" 2>/dev/null; sleep 0.45; ' +
-          'pkill -9 -f "[p]anda_guard.sh" 2>/dev/null; ' +
+        'pkill -TERM -f "[c]om.genymobile.scrcpy" 2>/dev/null; sleep 0.45; ' +
           'pkill -9 -f "[c]om.genymobile.scrcpy" 2>/dev/null; ' +
           'pkill -9 -f "[a]pp_process.*scrcpy" 2>/dev/null; ' +
           AUDIO_ROUTE_CMD + "; " +
@@ -1296,12 +1098,12 @@ export class AdbMirror {
     await this.releaseScrcpyOnDevice();
     if (this._wirelessTarget) {
       // 意外断开不再自动重连：不主动 connectWireless，也不后台反复探测手机。
-      // 断开当下能在现有通道做的清理已全部做完；剩下的由手机端看门狗在约 5 秒内
-      // 自行结束 scrcpy、刷新音频路由、恢复输入法与息屏时间。
+      // 断开当下能在现有通道做的清理已全部做完；剩下的由手机端「投屏输入助手」
+      // 在约 5 秒内收不到心跳后自行恢复输入法与息屏时间。
       // 用户手动重新连接时会走 restoreStaleAwake 补回残留的常亮值。
       this.status("无线已断开，手机端将自动恢复设置…");
       this.onLog(
-        "无线链路已断开，不再自动重连：手机端看门狗将在约 5 秒内结束 scrcpy 并恢复输入法/息屏时间；如需继续投屏请手动重新连接"
+        "无线链路已断开，不再自动重连：手机端「投屏输入助手」将在约 5 秒内恢复输入法/息屏时间；如需继续投屏请手动重新连接"
       );
     }
     try {
@@ -1535,14 +1337,8 @@ export class AdbMirror {
       );
     }
 
-    // 上一轮的 scrcpy / 看门狗已由 prepareDevice 在一次 shell 里清掉。
-    // 看门狗布防与 scrcpy 启动并行，不占连接时间。USB 场景同样布防：
-    // 拔线后 WebUSB 通道立即失效，PC 端恢复命令发不出去，只能靠手机端看门狗兜底恢复设置。
-    // 无线布防判据含「Wi-Fi IP 消失」，USB 布防靠心跳过期判失联（心跳由内部定时器/Worker 持续写）。
-    const guardTask = this.deployAudioGuard().catch((e) => {
-      this.onLog("看门狗布防异常（不影响投屏）：" + (e?.message || e));
-      return false;
-    });
+    // 断联恢复改由手机端「投屏输入助手」的 WatchdogService 负责：网页只按 2 秒节奏广播心跳，
+    // 插件 5 秒收不到就把输入法与息屏时间恢复回去。电脑端不再往手机写脚本/快照/心跳文件。
     await this.pushServer();
     this._mountRenderer();
 
@@ -1616,14 +1412,6 @@ export class AdbMirror {
     if (!this.client) throw new MirrorError("scrcpy 客户端启动失败", "SCRCPY_FAIL");
     // 本地持有引用：stop() 可能在 await 期间把 this.client 置空，后续不能从实例字段再取
     const client = this.client;
-    if (this._wirelessTarget) {
-      const guardReady = await guardTask;
-      if (epoch !== this._startEpoch) {
-        try { await client.close(); } catch { /* ignore */ }
-        throw new MirrorError("启动已被新请求取消", "STALE_START");
-      }
-      this.onLog(guardReady ? "看门狗布防完成（与启动并行，不占连接时间）" : "看门狗未布防，断网时只能靠重连后清理");
-    }
     if (epoch !== this._startEpoch) {
       try { await client.close(); } catch { /* ignore */ }
       throw new MirrorError("启动已被新请求取消", "STALE_START");
@@ -1915,8 +1703,6 @@ export class AdbMirror {
       /* ignore */
     }
     await this.restoreWirelessAwake();
-    // 正常停止已自行恢复设置，清掉手机端快照，避免看门狗/下次会话误恢复
-    await this.clearDeviceSettingsSnapshot();
     try {
       await this.adb?.close();
     } catch {
@@ -1942,7 +1728,6 @@ export class AdbMirror {
     this.client = null;
     await this._runBeforeTeardown();
     await this.restoreWirelessAwake();
-    await this.clearDeviceSettingsSnapshot();
     try {
       await this.adb?.close();
     } catch {

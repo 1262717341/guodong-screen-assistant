@@ -3,11 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>scrcpy 便捷网页版 · 监视器 v4.3.2</title>
+    <title>scrcpy 便捷网页版 · 监视器 v5.0.2</title>
     <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
     <meta http-equiv="Pragma" content="no-cache" />
     <link rel="icon" type="image/x-icon" href="./assets/custom-icon.ico" />
-    <link rel="stylesheet" href="./css/app.css?v=4.3.2-ui1" />
+    <link rel="stylesheet" href="./css/app.css?v=5.0.2-ui1" />
   </head>
   <body>
     <div class="app" id="app">
@@ -41,9 +41,9 @@
 
         <!-- ===== 左侧工具轨 ===== -->
         <nav class="rail" id="rail" aria-label="控制台">
-          <div class="rail-brand" title="scrcpy 便捷网页版 v4.3.2">
+          <div class="rail-brand" title="scrcpy 便捷网页版 v5.0.2">
             <span class="rail-logo"><img src="./assets/logo.png" alt="scrcpy 便捷网页版" /></span>
-            <span class="rail-ver" id="rail-ver">4.3.2</span>
+            <span class="rail-ver" id="rail-ver">5.0.2</span>
           </div>
           <div class="rail-state" id="rail-state" data-state="offline">
             <span class="status-chip"><i class="status-dot" aria-hidden="true"></i><b id="status-short">未连接</b></span>
@@ -69,19 +69,19 @@
 
           <span class="rail-rule" aria-hidden="true"></span>
 
-          <button class="rail-btn" id="btn-mute" type="button" title="声音开关 (M)" aria-label="声音开关">
+          <button class="rail-btn" id="btn-mute" type="button" title="声音开关 (Alt+O)" aria-label="声音开关">
             <svg viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M16 9a4 4 0 0 1 0 6"/><path d="M18.5 6.5a8 8 0 0 1 0 11"/></svg><span class="rl">声音</span>
           </button>
           <button class="rail-btn" id="btn-screenshot" type="button" title="截取当前画面" aria-label="截取画面">
             <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><circle cx="12" cy="12.5" r="3.5"/><path d="M8 6l1.5-2h5L16 6"/></svg><small>截屏</small>
           </button>
-          <button class="rail-btn" id="btn-focus" type="button" aria-label="沉浸" aria-pressed="false" title="沉浸 (I)">
+          <button class="rail-btn" id="btn-focus" type="button" aria-label="沉浸" aria-pressed="false" title="沉浸 (Alt+I)">
             <svg viewBox="0 0 24 24"><path d="M3 9V4h5M21 9V4h-5M3 15v5h5M21 15v5h-5"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg><small>沉浸</small>
           </button>
-          <button class="rail-btn" id="btn-rail-collapse" type="button" aria-label="折叠侧边栏" aria-expanded="true" title="折叠侧边栏 (O)">
+          <button class="rail-btn" id="btn-rail-collapse" type="button" aria-label="折叠侧边栏" aria-expanded="true" title="折叠侧边栏 (Alt+U)">
             <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/><path d="M20 5v14"/></svg><small>折叠</small>
           </button>
-          <button class="rail-btn is-accent" id="btn-fullscreen" type="button" title="全屏 (H)" aria-label="全屏">
+          <button class="rail-btn is-accent" id="btn-fullscreen" type="button" title="全屏 (Alt+P)" aria-label="全屏">
             <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="rl">全屏</span>
           </button>
 
@@ -94,7 +94,7 @@
           <button class="rail-btn" data-drawer="appearance" type="button" aria-label="皮肤与侧栏" aria-expanded="false" title="皮肤 · 侧栏">
             <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18h1.2a2 2 0 0 0 1.4-3.4 1.8 1.8 0 0 1 1.3-3H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3z"/><circle cx="7.5" cy="10" r=".8"/><circle cx="10" cy="6.8" r=".8"/><circle cx="14" cy="6.8" r=".8"/><circle cx="17" cy="9.5" r=".8"/></svg><small>皮肤</small>
           </button>
-          <button class="rail-btn is-danger" id="btn-stop" type="button" title="停止投屏 (Shift+Esc)" aria-label="停止投屏">
+          <button class="rail-btn is-danger" id="btn-stop" type="button" title="停止投屏 (Alt+X)" aria-label="停止投屏">
             <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><small>停止投屏</small>
           </button>
           <button class="rail-btn is-danger is-stop-server" id="btn-stop-server" type="button" title="停止本地服务并关闭页面" aria-label="停止服务">
@@ -233,11 +233,12 @@
                   <button class="cbtn" data-act="phone-shot" type="button"><span class="lbl3">手机截屏</span></button>
                   <button class="cbtn" data-act="pc-shot" type="button"><span class="lbl3">电脑截屏</span></button>
                 </div>
-                <span class="ctrl-label">画面旋转</span>
-                <div class="ctrl-row">
+                <span class="ctrl-label">画面旋转与镜像</span>
+                <div class="ctrl-row cols4">
                   <button class="cbtn" data-act="rot-l" type="button"><span class="lbl3">左旋</span></button>
                   <button class="cbtn" data-act="rot-0" type="button"><span class="lbl3">回正</span></button>
                   <button class="cbtn" data-act="rot-r" type="button"><span class="lbl3">右旋</span></button>
+                  <button class="cbtn" data-act="flip-h" type="button" aria-pressed="false" title="左右镜像翻转画面 (Alt+M)"><span class="lbl3">镜像</span></button>
                 </div>
               </div>
               <p class="section-kicker">文本输入</p>
@@ -387,7 +388,7 @@
               <button data-act="screen-on" type="button"><span class="lbl3">亮屏</span></button><button data-act="screen-off" type="button"><span class="lbl3">熄屏</span></button><button data-act="rotate" type="button"><span class="lbl3">转屏</span></button>
               <button data-act="menu" type="button"><span class="lbl3">菜单</span></button><button data-act="notify" type="button"><span class="lbl3">通知栏</span></button><button data-act="notify-collapse" type="button"><span class="lbl3">收起</span></button>
               <button data-act="settings" type="button"><span class="lbl3">控制栏</span></button><button data-act="phone-shot" type="button"><span class="lbl3">截屏</span></button>
-              <button data-act="rot-l" type="button"><span class="lbl3">左旋</span></button><button data-act="rot-0" type="button"><span class="lbl3">回正</span></button><button data-act="rot-r" type="button"><span class="lbl3">右旋</span></button>
+              <button data-act="rot-l" type="button"><span class="lbl3">左旋</span></button><button data-act="rot-0" type="button"><span class="lbl3">回正</span></button><button data-act="rot-r" type="button"><span class="lbl3">右旋</span></button><button data-act="flip-h" type="button" aria-pressed="false"><span class="lbl3">镜像</span></button>
               <button type="button" id="btn-fs-fullscreen" data-act="fs-full"><span class="lbl3">全屏</span></button>
             </div>
             <div class="fs-text"><label>文本上屏</label><textarea id="fs-input" rows="2" placeholder="输入汉字/英文,选完自动上屏"></textarea></div>
@@ -396,9 +397,9 @@
         </div>
 
         <button class="focus-exit" id="btn-focus-exit" type="button" aria-label="退出沉浸模式">
-          <svg viewBox="0 0 24 24"><path d="M9 4H5v4M15 4h4v4M9 20H5v-4M15 20h4v-4"/></svg><span>退出沉浸</span><kbd>I</kbd>
+          <svg viewBox="0 0 24 24"><path d="M9 4H5v4M15 4h4v4M9 20H5v-4M15 20h4v-4"/></svg><span>退出沉浸</span><kbd>Alt+I</kbd>
         </button>
-        <div class="focus-toast" id="focus-hint" aria-hidden="true">沉浸已开启 · 按 I 或 Esc 恢复工具栏</div>
+        <div class="focus-toast" id="focus-hint" aria-hidden="true">沉浸已开启 · 按 Alt+I 或 Esc 恢复工具栏</div>
       </div>
     </div>
 
@@ -413,9 +414,9 @@
 
           <section><h3>三、画面参数与投屏设置</h3><ul><li><b>分辨率</b>：1280 适合大多数手机；越高越清晰也越吃带宽，原始分辨率负载最高。</li><li><b>帧率</b>：60 最均衡；120 需要手机和高刷屏支持；30 / 15 适合弱网省带宽。</li><li><b>码率</b>：8 Mbps 默认；画面糊可升到 16 / 32，卡顿则降到 4 / 2。</li><li><b>视频源</b>：屏幕镜像 / 前摄像头 / 后摄像头，切换后重新连接生效。</li><li><b>声音输出</b>：手机 + 电脑（推荐，Android 13+）、仅手机（电脑无声）、仅电脑（投屏期间手机静音）。</li><li><b>保持唤醒</b>：投屏期间把手机「自动锁屏时间」临时改成最大值，并主动点亮一次；正常停止投屏会恢复原值。若直接关页面、杀进程或断网，恢复命令可能来不及发出，下次连接同一设备会自动补恢复。</li><li><b>启动时关闭屏幕</b>：连接成功后立刻让手机熄屏，画面仍可投；<b>关闭投屏时熄屏</b>：停止时顺手锁屏。</li><li><b>显示触摸点</b>：在手机上显示触控落点，方便演示和录屏。</li><li>以上选项都会自动保存，下次打开沿用。</li></ul></section>
 
-          <section><h3>四、画面操作与快捷键</h3><ul><li>画面支持单击、长按、拖动、双指缩放和多点触控；鼠标滚轮会作为手机上的滚动事件发送。</li><li>点画面后可直接用电脑键盘打字，字母、数字、退格、回车都会同步到手机；中文建议用「文本输入」或中文输入插件。</li><li><kbd>H</kbd> 全屏 / 退出全屏；<kbd>M</kbd> 声音开关；<kbd>I</kbd> 或 <kbd>V</kbd> 进入 / 退出沉浸；<kbd>Esc</kbd> 退出沉浸；<kbd>Shift+Esc</kbd> 停止投屏。</li><li><b>沉浸</b>：隐藏工具轨和所有抽屉，只留画面；顶部出现「退出沉浸」提示，按 I / V / Esc 恢复。</li><li><b>全屏</b>：进入浏览器全屏并隐藏侧栏，右下角出现可拖动的浮动控制条；点标题栏可收起 / 展开，点「×」隐藏。</li></ul></section>
+          <section><h3>四、画面操作与快捷键</h3><ul><li>画面支持单击、长按、拖动、双指缩放和多点触控；鼠标滚轮会作为手机上的滚动事件发送。</li><li>点画面后可直接用电脑键盘打字，字母、数字、退格、回车都会同步到手机；中文建议用「文本输入」或中文输入插件。</li><li><kbd>Alt+P</kbd> 全屏 / 退出全屏；<kbd>Alt+O</kbd> 声音开关；<kbd>Alt+M</kbd> 镜像翻转；<kbd>Alt+I</kbd> 进入 / 退出沉浸；<kbd>Alt+U</kbd> 折叠 / 展开工具轨；<kbd>Alt+X</kbd> 停止投屏；<kbd>Esc</kbd> 一次退出沉浸和全屏（指南打开时先关指南）。</li><li><b>剪贴板</b>：<kbd>Ctrl+V</kbd> 把电脑剪贴板打到手机；<kbd>Ctrl+C</kbd> 让手机复制当前选中文字，再回写到电脑剪贴板（需要手机应用支持复制）。</li><li><b>为什么全用 Alt 组合</b>：点过画面后键盘会直接给手机打字，单字母做快捷键会把 h / m / i / v / o 吞掉，所以全部改成 Alt 组合，字母原样上屏。</li><li><b>沉浸</b>：隐藏工具轨和所有抽屉，只留画面；顶部出现「退出沉浸」提示，按 Alt+I 或 Esc 恢复。</li><li><b>全屏</b>：进入浏览器全屏并隐藏侧栏，右下角出现可拖动的浮动控制条；点标题栏可收起 / 展开，点「×」隐藏。</li></ul></section>
 
-          <section><h3>五、控制抽屉：导航与系统键</h3><ul><li><b>导航</b>：返回、主页、多任务、菜单。</li><li><b>系统</b>：电源（锁屏 / 亮屏）、音量加、音量减、亮屏、熄屏、旋转、通知栏、收起通知栏、控制栏、手机截屏、电脑截屏。</li><li><b>画面旋转</b>：左旋、回正、右旋，只影响网页里的显示方向，不改手机系统方向。</li><li><b>手机截屏</b>：调用手机截图并存到手机相册，适合需要原图时使用。</li><li><b>电脑截屏</b>：截取当前投屏画面，保存到电脑「图片」文件夹并自动打开；左侧「截屏」按钮也是同一功能。</li></ul></section>
+          <section><h3>五、控制抽屉：导航与系统键</h3><ul><li><b>导航</b>：返回、主页、多任务、菜单。</li><li><b>系统</b>：电源（锁屏 / 亮屏）、音量加、音量减、亮屏、熄屏、旋转、通知栏、收起通知栏、控制栏、手机截屏、电脑截屏。</li><li><b>画面旋转</b>：左旋、回正、右旋，只影响网页里的显示方向，不改手机系统方向。</li><li><b>镜像</b>：把网页画面像照镜子一样左右翻转，按钮高亮表示已开启，再点一次取消。只改变显示，不改手机本身；触控落点会跟着镜像走，电脑截屏仍保存手机原始画面。</li><li><b>手机截屏</b>：调用手机截图并存到手机相册，适合需要原图时使用。</li><li><b>电脑截屏</b>：截取当前投屏画面，保存到电脑「图片」文件夹并自动打开；左侧「截屏」按钮也是同一功能。</li></ul></section>
 
           <section><h3>六、文本输入与中文</h3><ul><li>「文本输入」框输入即自动上屏；退格、回车会同步到手机。</li><li><b>发送</b>：把当前文本整段提交；<b>复制</b>：读取手机当前输入框内容；<b>粘贴</b>：把电脑剪贴板内容写进手机输入框。</li><li><b>中文输入插件</b>：约 18KB 的 ADB 输入法，直接把中文 commit 到手机输入框，不依赖剪贴板。首次发送中文时可点「安装中文输入插件」；勾选「连接时自动安装并启用」后每次连接自动切换。</li><li>不想用了点「恢复手机输入法」，手机会切回原来的输入法。</li><li><b>剪贴板同步</b>：「电脑 → 手机」把电脑剪贴板贴到手机；「手机 → 电脑」把手机剪贴板复制到电脑。部分系统会限制后台读取剪贴板。</li></ul></section>
 
@@ -435,7 +436,7 @@
     </div>
 
     <div class="toast-root" id="toast-root"></div>
-    <script src="./js/mirror.bundle.js?v=4.3.2-ui1"></script>
+    <script src="./js/mirror.bundle.js?v=5.0.2-ui1"></script>
     <script>
       (() => {
         const app = document.getElementById("app");
@@ -503,6 +504,8 @@
         // 暴露给统一快捷键处理器（src/page-mirror.js 的 handleShortcut）
         window.__appUI = window.__appUI || {};
         window.__appUI.setFocus = setFocus;
+        // Esc 需要判断当前是否处于沉浸态，避免无脑 setFocus(false) 覆盖抽屉状态
+        window.__appUI.isFocus = () => app.classList.contains("focus-mode");
 
         // ===== 皮肤与侧栏位置 =====
         const root = document.documentElement;
@@ -561,7 +564,7 @@
             railCollapseButton.classList.toggle("is-active", railCollapsed);
             railCollapseButton.setAttribute("aria-expanded", String(!railCollapsed));
             railCollapseButton.setAttribute("aria-label", railCollapsed ? "展开侧边栏" : "折叠侧边栏");
-            railCollapseButton.title = (railCollapsed ? "展开侧边栏" : "折叠侧边栏") + " (O)";
+            railCollapseButton.title = (railCollapsed ? "展开侧边栏" : "折叠侧边栏") + " (Alt+U)";
             const label = railCollapseButton.querySelector("small");
             if (label) label.textContent = railCollapsed ? "展开" : "折叠";
           }

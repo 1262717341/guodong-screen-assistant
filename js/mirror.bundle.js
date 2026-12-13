@@ -6000,6 +6000,24 @@
     Down: 0,
     Up: 1
   };
+  var AndroidKeyEventMeta = {
+    None: 0,
+    Alt: 2,
+    AltLeft: 16,
+    AltRight: 32,
+    Shift: 1,
+    ShiftLeft: 64,
+    ShiftRight: 128,
+    Ctrl: 4096,
+    CtrlLeft: 8192,
+    CtrlRight: 16384,
+    Meta: 65536,
+    MetaLeft: 131072,
+    MetaRight: 262144,
+    CapsLock: 1048576,
+    NumLock: 2097152,
+    ScrollLock: 4194304
+  };
   var AndroidKeyCode = {
     AndroidHome: 3,
     AndroidBack: 4,
@@ -11555,6 +11573,7 @@
       this._textTimer = null;
       this._clipWaiters = [];
       this._clipDrained = false;
+      this._lastClipboard = null;
       this.onError = typeof hooks.onError === "function" ? hooks.onError : () => {
       };
     }
@@ -11598,27 +11617,68 @@
           const { done, value } = await reader.read();
           if (done) break;
           if (typeof value !== "string") continue;
+          this._lastClipboard = value;
           const waiters = this._clipWaiters.splice(0);
           for (const w of waiters) w(value);
         }
       })().catch(() => {
       });
     }
-    /** 主动读取手机剪贴板(GET_CLIPBOARD),返回文本;超时返回 null */
+    /** 等一条新的手机剪贴板值；超时返回 null（并从等待队列里摘掉自己） */
+    _waitClipboard(timeoutMs) {
+      return new Promise((resolve) => {
+        const entry = (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        };
+        const timer = setTimeout(() => {
+          const i = this._clipWaiters.indexOf(entry);
+          if (i >= 0) this._clipWaiters.splice(i, 1);
+          resolve(null);
+        }, timeoutMs);
+        this._clipWaiters.push(entry);
+      });
+    }
+    /**
+     * 发送 GET_CLIPBOARD。协议为「1 字节消息类型 + 1 字节 copyKey」，
+     * 两者缺一不可：少写 copyKey 会让服务端把下一条消息的类型字节当成 copyKey 吃掉，
+     * 从此整条控制流错位，十几秒后抛「Unknown event type」并断开投屏。
+     * copyKey: 0 = 不复制，1 = 让手机执行一次复制（KEYCODE_COPY），2 = 剪切。
+     */
+    async _requestClipboard(copyKey) {
+      const c = this.controller;
+      if (!c) throw new Error("\u63A7\u5236\u901A\u9053\u672A\u8FDE\u63A5");
+      await this._write(() => c.write(new Uint8Array([8, copyKey])), "getClipboard");
+    }
+    /** 主动读取手机剪贴板,返回文本;超时返回 null */
     async getDeviceClipboard(timeoutMs = 1500) {
       const c = this.client?.controller;
       if (!c) throw new Error("ADB \u672A\u8FDE\u63A5");
-      this._ensureClipboardDrain();
       if (!this.client?.clipboard) throw new Error("\u526A\u8D34\u677F\u6D41\u4E0D\u53EF\u7528");
-      const wait = new Promise((resolve) => {
-        const timer = setTimeout(() => resolve(null), timeoutMs);
-        this._clipWaiters.push((v) => {
-          clearTimeout(timer);
-          resolve(v);
-        });
-      });
-      await c.write(new Uint8Array([8]));
+      this._ensureClipboardDrain();
+      if (this._lastClipboard != null) return this._lastClipboard;
+      const wait = this._waitClipboard(timeoutMs);
+      await this._requestClipboard(0);
       return await wait;
+    }
+    /**
+     * 让手机执行一次「复制」，再把手机剪贴板读回来。
+     * 复制交给服务端的 copyKey=1（等价于按一次 KEYCODE_COPY，Android 7+ 对输入框最直接），
+     * 读不到再退回 Ctrl+C 组合键，兼容只认组合键、不认 KEYCODE_COPY 的应用。
+     * 返回 null 表示没读到。
+     */
+    async copySelection() {
+      const c = this.controller;
+      if (!c) throw new Error("\u63A7\u5236\u901A\u9053\u672A\u8FDE\u63A5");
+      this._ensureClipboardDrain();
+      const wait = this._waitClipboard(800);
+      await this._requestClipboard(1);
+      let text = await wait;
+      if (text == null) {
+        await this.tapKey(AndroidKeyCode.KeyC, AndroidKeyEventMeta.Ctrl);
+        text = await this._waitClipboard(700);
+      }
+      return text;
     }
     get controller() {
       return this.client?.controller ?? null;
@@ -11628,42 +11688,35 @@
       const h = this.sizeSource?.height?.() || 0;
       return { w, h };
     }
-    /** 画布坐标 → 设备像素坐标 */
+    /** 画布坐标 → 设备像素坐标（支持旋转与镜像） */
     toDevice(clientX, clientY, el) {
       const { w, h } = this._dims();
       if (!w || !h) return { x: 0, y: 0 };
       const rect = el.getBoundingClientRect();
       if (!rect.width || !rect.height) return { x: 0, y: 0 };
-      const videoRatio = w / h;
-      const boxRatio = rect.width / rect.height;
-      let drawW = rect.width;
-      let drawH = rect.height;
-      let drawLeft = rect.left;
-      let drawTop = rect.top;
-      if (boxRatio > videoRatio) {
-        drawW = rect.height * videoRatio;
-        drawLeft = rect.left + (rect.width - drawW) / 2;
-      } else if (boxRatio < videoRatio) {
-        drawH = rect.width / videoRatio;
-        drawTop = rect.top + (rect.height - drawH) / 2;
+      const bw = el.offsetWidth || rect.width;
+      const bh = el.offsetHeight || rect.height;
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      let dx = clientX - centerX;
+      let dy = clientY - centerY;
+      if (el.dataset.flip === "1") {
+        dx = -dx;
       }
-      let nx = (clientX - drawLeft) / drawW;
-      let ny = (clientY - drawTop) / drawH;
+      const rot = (Number(el.dataset.rotate || 0) % 360 + 360) % 360;
+      if (rot) {
+        const rad = rot * Math.PI / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const lx = dx * cos + dy * sin;
+        const ly = -dx * sin + dy * cos;
+        dx = lx;
+        dy = ly;
+      }
+      let nx = dx / bw + 0.5;
+      let ny = dy / bh + 0.5;
       nx = Math.min(1, Math.max(0, nx));
       ny = Math.min(1, Math.max(0, ny));
-      const rot = Number(el.dataset.rotate || 0);
-      if (rot === 90) {
-        const t0 = nx;
-        nx = 1 - ny;
-        ny = t0;
-      } else if (rot === 180) {
-        nx = 1 - nx;
-        ny = 1 - ny;
-      } else if (rot === 270) {
-        const t0 = nx;
-        nx = ny;
-        ny = 1 - t0;
-      }
       return { x: nx * w, y: ny * h };
     }
     async touch(action, pointerId, x, y, pressure = 1, buttons = AndroidMotionEventButton.Primary) {
@@ -13247,20 +13300,11 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
     });
     options.parseAudioStreamMetadata = createV5AudioMetaParser(codec, makeStream);
   }
-  var GUARD_PATH = "/data/local/tmp/panda_guard.sh";
-  var GUARD_LOG = "/data/local/tmp/panda_guard.log";
-  var GUARD_HB = "/data/local/tmp/panda_hb";
-  var GUARD_RUN = "/data/local/tmp/panda_run";
-  var SETTINGS_SNAPSHOT = "/data/local/tmp/panda_settings";
-  var ADB_KEYBOARD_ID = "com.android.adbkeyboard/.AdbIME";
-  var GUARD_STALE = 5;
-  var GUARD_IDLE_EXIT = 20;
+  var ADB_KEYBOARD_ID = "com.scrcpy.imeassistant/.AdbIME";
   var AUDIO_ROUTE_CMD = `v=$(media volume --stream 3 --get 2>/dev/null | tr -d ' ' | sed -n 's/.*:\\([0-9]*\\)\\/.*/\\1/p' | head -n 1); case "$v" in ""|*[!0-9]*) v="";; esac; if [ -n "$v" ]; then media volume --stream 3 --set $((v+1)) >/dev/null 2>&1; media volume --stream 3 --set $v >/dev/null 2>&1; fi; true`;
   function newGuardSession() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   }
-  var guardHbPath = (session) => GUARD_HB + "." + session;
-  var guardRunPath = (session) => GUARD_RUN + "." + session;
   var MirrorError = class extends Error {
     constructor(message, code = "MIRROR_ERROR", cause) {
       super(message, { cause });
@@ -13702,7 +13746,7 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
      */
     async diagnoseAudio() {
       if (!this.adb) return "";
-      const cmd = 'echo "[scrcpy \u8FDB\u7A0B]"; ps -A 2>/dev/null | grep "[c]om.genymobile.scrcpy" || echo "\u65E0"; echo "[\u770B\u95E8\u72D7\u8FDB\u7A0B]"; ps -A 2>/dev/null | grep "[p]anda_guard.sh" || echo "\u65E0"; echo "[\u5A92\u4F53\u97F3\u91CF/\u9759\u97F3/\u8DEF\u7531]"; dumpsys audio 2>/dev/null | grep -iE "streamVolume|STREAM_MUSIC|muted|device=" | head -20; echo "[\u52FF\u6270 zen_mode]"; settings get global zen_mode 2>/dev/null; echo "[\u770B\u95E8\u72D7\u65E5\u5FD7]"; tail -n 8 ' + GUARD_LOG + ' 2>/dev/null || echo "\u65E0"';
+      const cmd = 'echo "[scrcpy \u8FDB\u7A0B]"; ps -A 2>/dev/null | grep "[c]om.genymobile.scrcpy" || echo "\u65E0"; echo "[\u5A92\u4F53\u97F3\u91CF/\u9759\u97F3/\u8DEF\u7531]"; dumpsys audio 2>/dev/null | grep -iE "streamVolume|STREAM_MUSIC|muted|device=" | head -20; echo "[\u52FF\u6270 zen_mode]"; settings get global zen_mode 2>/dev/null';
       return String(await this.deviceShell(cmd, 15e3) || "").trim();
     }
     /** 没连着手机时先重连一次，保留连接用于下发恢复命令 */
@@ -13759,9 +13803,9 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
     /**
      * 连接恢复 / 手动重新连接时，先把上一次未恢复干净的强制常亮补回用户原值。
      *
-     * 必须在 snapshotDeviceSettings() 之前调用：否则快照会把残留的常亮值当成
-     * “投屏前原值”写进手机端 /data/local/tmp/panda_settings，之后手机端看门狗
-     * 失联自恢复时又会写回这个常亮值 —— 这就是「重连后锁屏时间有时不正确」的根因。
+     * 必须在 snapshotDeviceSettings() 之前调用：否则会把残留的常亮值当成
+     * “投屏前原值”记下来，之后插件看门狗失联恢复时又会写回这个常亮值 ——
+     * 这就是「重连后锁屏时间有时不正确」的根因。
      *
      * 判定用「当前值与快照不一致」，不能用 >= 2000000000：MIUI 等 ROM 会把
      * 2147483647 截断成 600000（10 分钟），旧判定会把截断后的常亮值误当用户原值。
@@ -13832,10 +13876,9 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       }
     }
     /**
-     * 把投屏前的系统设置快照写入手机端文件，供看门狗在失联时自恢复。
-     * 关键点：此刻 ADB 通道还活着，且必须在 applyWirelessAwake / 输入法切换之前调用，
-     * 读到的是用户投屏前的真实值。拔线/断网后 PC 端再无通道，只有手机端能执行恢复。
-     * 文件内容是可被 sh `.` 直接 source 的 KEY=VALUE，值来自系统命令，均为安全字符。
+     * 记录投屏前的系统设置（输入法 + 息屏时间），随心跳发给手机端插件，
+     * 由插件的 WatchdogService 在失联 5 秒后自行恢复。
+     * 必须在 applyWirelessAwake / 输入法切换之前调用，读到的是用户投屏前的真实值。
      */
     async snapshotDeviceSettings() {
       if (!this.adb) return false;
@@ -13849,35 +13892,18 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
         const ime = (/IME=(.*)/.exec(out) || [])[1]?.trim() || "";
         const timeout = (/TIMEOUT=(\d+)/.exec(out) || [])[1] || "";
         if (!ime && !timeout) {
-          this.onLog("\u8BBE\u7F6E\u5FEB\u7167\u8BFB\u53D6\u4E3A\u7A7A\uFF0C\u770B\u95E8\u72D7\u5C06\u65E0\u6CD5\u81EA\u6062\u590D\u8F93\u5165\u6CD5/\u606F\u5C4F\u65F6\u95F4");
+          this.onLog("\u8BFB\u53D6\u6295\u5C4F\u524D\u8BBE\u7F6E\u5931\u8D25\uFF0C\u63D2\u4EF6\u770B\u95E8\u72D7\u5C06\u65E0\u6CD5\u6062\u590D\u8F93\u5165\u6CD5/\u606F\u5C4F\u65F6\u95F4");
           return false;
         }
-        const safeIme = ime.replace(/[^A-Za-z0-9._\/:]/g, "");
-        const safeTimeout = /^\d+$/.test(timeout) ? timeout : "";
-        const body = "IME=" + safeIme + "\nTIMEOUT=" + safeTimeout + "\n";
-        let bin = "";
-        const bytes = new TextEncoder().encode(body);
-        for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-        const b64 = btoa(bin);
-        await this.deviceShell(
-          "echo '" + b64 + "' | base64 -d > " + SETTINGS_SNAPSHOT + " 2>/dev/null; true",
-          6e3
-        );
+        this._snapIme = ime.replace(/[^A-Za-z0-9._\/:]/g, "");
+        this._snapTimeout = /^\d+$/.test(timeout) ? timeout : "";
         this.onLog(
-          "\u5DF2\u4FDD\u5B58\u8BBE\u7F6E\u5FEB\u7167\u5230\u624B\u673A\uFF08\u8F93\u5165\u6CD5 " + (safeIme || "\u672A\u77E5") + " / \u606F\u5C4F " + (safeTimeout ? Math.round(Number(safeTimeout) / 1e3) + "\u79D2" : "\u672A\u77E5") + "\uFF09"
+          "\u5DF2\u8BB0\u5F55\u6295\u5C4F\u524D\u8BBE\u7F6E\uFF08\u8F93\u5165\u6CD5 " + (this._snapIme || "\u672A\u77E5") + " / \u606F\u5C4F " + (this._snapTimeout ? Math.round(Number(this._snapTimeout) / 1e3) + "\u79D2" : "\u672A\u77E5") + "\uFF09\uFF0C\u5931\u8054\u540E\u7531\u624B\u673A\u7AEF\u63D2\u4EF6\u6062\u590D"
         );
         return true;
       } catch (e) {
-        this.onLog("\u8BBE\u7F6E\u5FEB\u7167\u4FDD\u5B58\u5931\u8D25 " + (e?.message || e));
+        this.onLog("\u8BB0\u5F55\u6295\u5C4F\u524D\u8BBE\u7F6E\u5931\u8D25 " + (e?.message || e));
         return false;
-      }
-    }
-    /** 正常停止成功后清除手机端快照，避免看门狗后续误恢复 */
-    async clearDeviceSettingsSnapshot() {
-      if (!this.adb) return;
-      try {
-        await this.deviceShell("rm -f " + SETTINGS_SNAPSHOT + " 2>/dev/null; true", 5e3);
-      } catch {
       }
     }
     async restoreWirelessAwake() {
@@ -13911,145 +13937,18 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       return false;
     }
     /**
-     * 手机端看门狗（v4.0.12 起重新收敛为单一职责）：
-     *
-     *   无线会话失联  →  结束手机端 scrcpy、释放音频采集  →  自己退出
-     *
-     * 它不重连、不改用户的勿扰/音量设置、不猜网络状态。
-     * 为什么必须由手机自己动手：手机主动关 Wi-Fi 时电脑根本连不上手机，
-     * 任何远程清理都会失败；而断网后 scrcpy 的 socket 会被内核挂住十几分钟，
-     * 进程不会自己退出、音频采集一直被占着 —— 这就是断网后手机长期没声音的根因。
-     *
-     * 判据只有两条（见文件顶部 GUARD_STALE 注释）：心跳过期、Wi-Fi 地址消失。
-     * 布防只占一个 adb 往返（写脚本 → 语法校验 → 置一次心跳 → 起进程 → 回读运行标记），
-     * 并且与 scrcpy 启动并行执行，不再拖慢连接。
+     * 给手机端「投屏输入助手」喂心跳（2 秒一次）：
+     * 广播 session / ime / timeout，插件 5 秒收不到就自行恢复输入法与息屏时间。
+     * 这条广播能否发出去本身就是链路探活。
      */
-    async deployAudioGuard() {
-      if (!this.adb) return false;
-      const session = this._guardSession || (this._guardSession = newGuardSession());
-      const body = this._guardScript(session);
-      const bytes = new TextEncoder().encode(body);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-      const b64 = btoa(bin);
-      const cmd = "echo '" + b64 + "' | base64 -d > " + GUARD_PATH + "; chmod 755 " + GUARD_PATH + " 2>/dev/null; sh -n " + GUARD_PATH + ' 2>/dev/null || { echo GUARD_SYNTAX_FAIL; exit 0; }; echo "$(date +%s) ' + session + '" > ' + guardHbPath(session) + "; ( nohup sh " + GUARD_PATH + " " + session + " </dev/null >/dev/null 2>&1 & ); ok=0; i=0; while [ $i -lt 8 ]; do now=$(date +%s); r=$(cat " + guardRunPath(session) + ' 2>/dev/null); r=${r%% *}; case "$r" in ""|*[!0-9]*) ;; *) if [ $((now-r)) -lt 25 ]; then ok=1; break; fi ;; esac; i=$((i+1)); sleep 0.3; done; if [ $ok -eq 1 ]; then echo GUARD_ALIVE; else echo GUARD_DEAD; fi; tail -n 2 ' + GUARD_LOG + " 2>/dev/null";
-      const out = String(await this.deviceShell(cmd, 12e3) || "").trim();
-      if (/GUARD_SYNTAX_FAIL/.test(out)) {
-        this.onLog("\u770B\u95E8\u72D7\u811A\u672C\u8BED\u6CD5\u6821\u9A8C\u5931\u8D25\uFF0C\u5DF2\u8DF3\u8FC7\u5E03\u9632\uFF08\u4E0D\u5F71\u54CD\u672C\u8F6E\u6295\u5C4F\uFF09");
-        return false;
-      }
-      const alive = /GUARD_ALIVE/.test(out);
-      const tail = out.split(/\n/).map((l) => l.trim()).filter((l) => l.startsWith("[")).join(" | ");
-      if (alive) {
-        this.onLog(
-          "\u770B\u95E8\u72D7\u5DF2\u5E03\u9632\uFF1A\u5FC3\u8DF3 2s/\u6B21\uFF0C\u5931\u8054\u8D85\u8FC7 " + GUARD_STALE + "s \u81EA\u52A8\u56DE\u6536 scrcpy" + (tail ? "\uFF1B\u624B\u673A\u65E5\u5FD7 " + tail : "")
-        );
-      } else {
-        this.onLog("\u770B\u95E8\u72D7\u672A\u80FD\u542F\u52A8\u3002\u8BCA\u65AD\u56DE\u663E\uFF1A" + (out.replace(/\s*\n\s*/g, " | ") || "\u65E0\u8F93\u51FA"));
-      }
-      return alive;
-    }
-    /** 看门狗脚本正文（单独抽出来，方便本地仿真验证） */
-    _guardScript(session) {
-      const lines = [
-        "#!/system/bin/sh",
-        "# \u5355\u4E00\u804C\u8D23\uFF1A\u65E0\u7EBF\u4F1A\u8BDD\u5931\u8054 -> \u7ED3\u675F scrcpy\u3001\u91CA\u653E\u97F3\u9891\u91C7\u96C6 -> \u9000\u51FA\u3002",
-        "# \u4E0D\u91CD\u8FDE\u3001\u4E0D\u6539\u52FF\u6270/\u97F3\u91CF\u3001\u4E0D\u731C\u7F51\u7EDC\uFF1B\u5224\u636E\u53EA\u6709\u300C\u5FC3\u8DF3\u8FC7\u671F\u300D\u4E0E\u300CWi-Fi \u5730\u5740\u6D88\u5931\u300D\u3002",
-        'SESSION="' + session + '"',
-        "HB=" + guardHbPath(session),
-        "RUN=" + guardRunPath(session),
-        "LOG=" + GUARD_LOG,
-        "STALE=" + String(GUARD_STALE),
-        "IDLE=" + String(GUARD_IDLE_EXIT),
-        'log() { echo "[$(date +%H:%M:%S)] $*" >> "$LOG"; }',
-        'log "guard start session=$SESSION stale=${STALE}s"',
-        "IFACE=$(ip link 2>/dev/null | sed -n 's/^[0-9]*: \\(wlan[^:]*\\):.*/\\1/p' | head -n 1)",
-        'if [ -z "$IFACE" ]; then IFACE=wlan0; fi',
-        "had_ip=0; lost=0; tick=0; hb_seen=0",
-        "while :; do",
-        "  now=$(date +%s)",
-        "  tick=$((tick+1))",
-        // 运行标记：第一轮立即写一次（宿主要靠它判断有没有起来），之后每 10 轮（约 10 秒）一次
-        '  if [ "$tick" -le 1 ] || [ $((tick % 10)) -eq 0 ]; then echo "$now $SESSION" > "$RUN"; fi',
-        '  hb=$(cat "$HB" 2>/dev/null)',
-        "  hb_ts=${hb%% *}",
-        "  hb_sess=${hb#* }",
-        // 新会话接手：立刻退场，绝不动新会话的 scrcpy
-        '  if [ -n "$hb_sess" ] && [ "$hb_sess" != "$hb" ] && [ "$hb_sess" != "$SESSION" ]; then',
-        '    log "superseded by $hb_sess, exit"; exit 0',
-        "  fi",
-        '  case "$hb_ts" in ""|*[!0-9]*) hb_ts="";; esac',
-        '  if [ -n "$hb_ts" ]; then hb_seen=1; fi',
-        // Wi-Fi 地址消失是确定事实：连续 2 次（约 4 秒）即判定，不必等心跳过期
-        '  if ip -4 addr show "$IFACE" 2>/dev/null | grep -q "inet "; then',
-        "    had_ip=1; lost=0",
-        "  else",
-        '    [ "$had_ip" -eq 1 ] && lost=$((lost+1))',
-        "  fi",
-        '  dead=0; why=""',
-        '  if [ "$lost" -ge 2 ]; then dead=1; why="wifi ip gone x$lost"; fi',
-        '  if [ -n "$hb_ts" ]; then',
-        "    age=$((now - hb_ts))",
-        '    if [ "$age" -gt "$STALE" ]; then dead=1; why="heartbeat ${age}s stale"; fi',
-        "  fi",
-        // 布防前一定先写心跳：读不到就是异常（写失败 / 文件被清），按失联处理，别让手机哑着
-        '  if [ "$hb_seen" -eq 0 ] && [ "$tick" -ge $((IDLE / 2)) ]; then dead=1; why="no heartbeat in ${IDLE}s"; fi',
-        '  if [ "$dead" -eq 1 ]; then',
-        '    log "session dead ($why) -> release scrcpy"',
-        '    pkill -TERM -f "[c]om.genymobile.scrcpy" 2>/dev/null',
-        "    sleep 1",
-        '    pkill -9 -f "[c]om.genymobile.scrcpy" 2>/dev/null',
-        '    pkill -9 -f "[a]pp_process.*scrcpy" 2>/dev/null',
-        // 只做净音量不变的「路由刷新」：不动勿扰、不按键、不改用户音量
-        "    " + AUDIO_ROUTE_CMD,
-        // 恢复投屏前改过的系统设置：输入法 + 息屏时间。
-        // 这是失联后 PC 端通道已死时唯一的恢复途径（拔线/断网都覆盖）。
-        // 快照文件在投屏启动时写入，恢复成功即删除，保证幂等、不误伤新会话。
-        '    if [ -f "' + SETTINGS_SNAPSHOT + '" ]; then',
-        '      . "' + SETTINGS_SNAPSHOT + '" 2>/dev/null',
-        '      if [ -n "$IME" ]; then ime set "$IME" >/dev/null 2>&1; fi',
-        '      case "$TIMEOUT" in',
-        '        ""|*[!0-9]*) ;;',
-        '        *) settings put system screen_off_timeout "$TIMEOUT" >/dev/null 2>&1 ;;',
-        "      esac",
-        '      rm -f "' + SETTINGS_SNAPSHOT + '" 2>/dev/null',
-        '      log "restored settings ime=$IME timeout=$TIMEOUT"',
-        "    fi",
-        '    remain=$(ps -A 2>/dev/null | grep -c "[c]om.genymobile.scrcpy")',
-        '    log "released remain=$remain"',
-        "    exit 0",
-        "  fi",
-        // 检查粒度 1 秒：判定阈值 5 秒时能精确到秒级，不因粗粒度循环拖到 6~8 秒
-        "  sleep 1",
-        "done"
-      ];
-      return lines.join("\n");
-    }
-    async isAudioGuardAlive() {
-      if (!this.adb || !this._guardSession) return false;
-      const out = await this.deviceShell(
-        "now=$(date +%s); r=$(cat " + guardRunPath(this._guardSession) + ' 2>/dev/null); r=${r%% *}; case "$r" in ""|*[!0-9]*) echo DEAD ;; *) [ $((now-r)) -lt 25 ] && echo ALIVE || echo DEAD ;; esac',
-        5e3
-      );
-      return /ALIVE/.test(String(out || "").trim());
-    }
-    /** 读回手机端看门狗日志（末尾若干行），用于确认它有没有真的跑起来 */
-    async readAudioGuardLog(lines = 8) {
-      if (!this.adb) return "";
-      const out = await this.deviceShell(
-        "tail -n " + lines + " " + GUARD_LOG + " 2>/dev/null",
-        5e3
-      );
-      return String(out || "").trim();
-    }
-    /** 给手机端看门狗喂心跳：写入「本地时间戳 + 会话号」，写成功即证明通道还活着 */
     async heartbeat() {
-      if (!this.adb || !this._guardSession) return false;
+      if (!this.adb) return false;
+      const s = this._guardSession || (this._guardSession = newGuardSession());
+      const ime = String(this._snapIme || "").replace(/[^A-Za-z0-9._\/:]/g, "");
+      const timeout = /^\d+$/.test(String(this._snapTimeout || "")) ? String(this._snapTimeout) : "";
+      const cast = "am broadcast -a com.scrcpy.ime.HEARTBEAT --es session " + s + (ime ? " --es ime " + ime : "") + (timeout ? " --ei timeout " + timeout : "") + " >/dev/null 2>&1";
       try {
-        await this.deviceShell(
-          'echo "$(date +%s) ' + this._guardSession + '" > ' + guardHbPath(this._guardSession),
-          5e3
-        );
+        await this.deviceShell(cast + "; true", 5e3);
         return true;
       } catch {
         return false;
@@ -14069,23 +13968,16 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
         this._guardHeartbeatTimer = null;
       }
     }
-    async stopAudioGuard() {
-      if (!this.adb) return;
-      await this.deviceShell(
-        'pkill -TERM -f "[p]anda_guard.sh" 2>/dev/null; sleep 0.3; pkill -9 -f "[p]anda_guard.sh" 2>/dev/null; true',
-        5e3
-      );
-    }
     /**
-     * 主动收尾（停止投屏 / 断线后仍能连上手机时）：看门狗退场 + scrcpy 结束 + 路由刷新。
-     * 一次 shell 跑完，替换原来 stopAudioGuard → kill（含 2 次 sleep）→ refresh 的串行往返。
+     * 主动收尾（停止投屏 / 断线后仍能连上手机时）：scrcpy 结束 + 路由刷新。
+     * 输入法/息屏时间已在这之前由 restoreWirelessAwake / 插件恢复。
      */
     async releaseSessionOnDevice() {
       if (!this.adb) return false;
       this._guardSession = "";
       const out = String(
         await this.deviceShell(
-          'pkill -TERM -f "[p]anda_guard.sh" 2>/dev/null; pkill -TERM -f "[c]om.genymobile.scrcpy" 2>/dev/null; sleep 0.45; pkill -9 -f "[p]anda_guard.sh" 2>/dev/null; pkill -9 -f "[c]om.genymobile.scrcpy" 2>/dev/null; pkill -9 -f "[a]pp_process.*scrcpy" 2>/dev/null; ' + AUDIO_ROUTE_CMD + `; echo "REMAIN=$(ps -A 2>/dev/null | grep -c '[c]om.genymobile.scrcpy')"`,
+          'pkill -TERM -f "[c]om.genymobile.scrcpy" 2>/dev/null; sleep 0.45; pkill -9 -f "[c]om.genymobile.scrcpy" 2>/dev/null; pkill -9 -f "[a]pp_process.*scrcpy" 2>/dev/null; ' + AUDIO_ROUTE_CMD + `; echo "REMAIN=$(ps -A 2>/dev/null | grep -c '[c]om.genymobile.scrcpy')"`,
           15e3
         ) || ""
       );
@@ -14205,7 +14097,7 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       if (this._wirelessTarget) {
         this.status("\u65E0\u7EBF\u5DF2\u65AD\u5F00\uFF0C\u624B\u673A\u7AEF\u5C06\u81EA\u52A8\u6062\u590D\u8BBE\u7F6E\u2026");
         this.onLog(
-          "\u65E0\u7EBF\u94FE\u8DEF\u5DF2\u65AD\u5F00\uFF0C\u4E0D\u518D\u81EA\u52A8\u91CD\u8FDE\uFF1A\u624B\u673A\u7AEF\u770B\u95E8\u72D7\u5C06\u5728\u7EA6 5 \u79D2\u5185\u7ED3\u675F scrcpy \u5E76\u6062\u590D\u8F93\u5165\u6CD5/\u606F\u5C4F\u65F6\u95F4\uFF1B\u5982\u9700\u7EE7\u7EED\u6295\u5C4F\u8BF7\u624B\u52A8\u91CD\u65B0\u8FDE\u63A5"
+          "\u65E0\u7EBF\u94FE\u8DEF\u5DF2\u65AD\u5F00\uFF0C\u4E0D\u518D\u81EA\u52A8\u91CD\u8FDE\uFF1A\u624B\u673A\u7AEF\u300C\u6295\u5C4F\u8F93\u5165\u52A9\u624B\u300D\u5C06\u5728\u7EA6 5 \u79D2\u5185\u6062\u590D\u8F93\u5165\u6CD5/\u606F\u5C4F\u65F6\u95F4\uFF1B\u5982\u9700\u7EE7\u7EED\u6295\u5C4F\u8BF7\u624B\u52A8\u91CD\u65B0\u8FDE\u63A5"
         );
       }
       try {
@@ -14409,10 +14301,6 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
           "Android API " + sdk + " \u4E0D\u652F\u6301\u300C\u624B\u673A\u540C\u65F6\u5916\u653E\u300D(\u9700 Android 13+)\uFF1B\u5DF2\u6539\u4E3A\u4E0D\u8F6C\u53D1\u97F3\u9891\uFF0C\u624B\u673A\u58F0\u97F3\u4FDD\u6301\u6B63\u5E38"
         );
       }
-      const guardTask = this.deployAudioGuard().catch((e) => {
-        this.onLog("\u770B\u95E8\u72D7\u5E03\u9632\u5F02\u5E38\uFF08\u4E0D\u5F71\u54CD\u6295\u5C4F\uFF09\uFF1A" + (e?.message || e));
-        return false;
-      });
       await this.pushServer();
       this._mountRenderer();
       this.status("\u542F\u52A8\u6295\u5C4F\u2026");
@@ -14480,17 +14368,6 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       this.client = await AdbScrcpyClient.start(this.adb, DefaultServerPath, options);
       if (!this.client) throw new MirrorError("scrcpy \u5BA2\u6237\u7AEF\u542F\u52A8\u5931\u8D25", "SCRCPY_FAIL");
       const client = this.client;
-      if (this._wirelessTarget) {
-        const guardReady = await guardTask;
-        if (epoch !== this._startEpoch) {
-          try {
-            await client.close();
-          } catch {
-          }
-          throw new MirrorError("\u542F\u52A8\u5DF2\u88AB\u65B0\u8BF7\u6C42\u53D6\u6D88", "STALE_START");
-        }
-        this.onLog(guardReady ? "\u770B\u95E8\u72D7\u5E03\u9632\u5B8C\u6210\uFF08\u4E0E\u542F\u52A8\u5E76\u884C\uFF0C\u4E0D\u5360\u8FDE\u63A5\u65F6\u95F4\uFF09" : "\u770B\u95E8\u72D7\u672A\u5E03\u9632\uFF0C\u65AD\u7F51\u65F6\u53EA\u80FD\u9760\u91CD\u8FDE\u540E\u6E05\u7406");
-      }
       if (epoch !== this._startEpoch) {
         try {
           await client.close();
@@ -14748,7 +14625,6 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       } catch {
       }
       await this.restoreWirelessAwake();
-      await this.clearDeviceSettingsSnapshot();
       try {
         await this.adb?.close();
       } catch {
@@ -14774,7 +14650,6 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       this.client = null;
       await this._runBeforeTeardown();
       await this.restoreWirelessAwake();
-      await this.clearDeviceSettingsSnapshot();
       try {
         await this.adb?.close();
       } catch {
@@ -16414,9 +16289,12 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
   }
 
   // src/text-input.js
-  var ADB_IME_PACKAGE = "com.android.adbkeyboard";
-  var ADB_IME_ID = "com.android.adbkeyboard/.AdbIME";
-  var ADB_APK_URL = "./assets/adbkeyboard/ADBKeyboard.apk";
+  var ADB_IME_PACKAGE = "com.scrcpy.imeassistant";
+  var ADB_IME_ID = "com.scrcpy.imeassistant/.AdbIME";
+  var ADB_APK_URL = "./assets/ime-assistant/ime-assistant.apk";
+  var ADB_IME_LEGACY_PACKAGE = "com.android.adbkeyboard";
+  var ADB_IME_LEGACY_ID = "com.android.adbkeyboard/.AdbIME";
+  var ADB_IME_MIN_VERSION = 1;
   function hasNonAscii(text) {
     return /[^\x00-\x7f]/.test(String(text ?? ""));
   }
@@ -16474,17 +16352,88 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
     async status() {
       if (!this.ready) throw new Error("ADB \u672A\u8FDE\u63A5");
       const installedOut = await this.shell.run(["pm", "list", "packages", ADB_IME_PACKAGE], 15e3);
+      const legacyOut = await this.shell.run(["pm", "list", "packages", ADB_IME_LEGACY_PACKAGE], 15e3);
       const listedOut = await this.shell.run(["ime", "list", "-s"], 15e3);
       const currentOut = await this.shell.run(["settings", "get", "secure", "default_input_method"], 1e4);
       const installed = packageListHas(installedOut, ADB_IME_PACKAGE);
+      const legacyInstalled = packageListHas(legacyOut, ADB_IME_LEGACY_PACKAGE);
       const enabled = imeListHas(listedOut, ADB_IME_ID);
       const current = parseCurrentIme(currentOut);
-      return { installed, enabled, current, active: this.active && current === ADB_IME_ID };
+      const versionCode = installed ? await this.pluginVersionCode() : 0;
+      return {
+        installed,
+        legacyInstalled,
+        enabled,
+        current,
+        versionCode,
+        outdated: installed && versionCode < ADB_IME_MIN_VERSION,
+        active: this.active && current === ADB_IME_ID
+      };
+    }
+    /** 卸载旧上游 ADBKeyboard（同功能、不同包名）。若它正被系统当默认输入法，先切走再卸 */
+    async uninstallLegacy() {
+      if (!this.ready) return false;
+      const legacyOut = await this.shell.run(["pm", "list", "packages", ADB_IME_LEGACY_PACKAGE], 15e3);
+      if (!packageListHas(legacyOut, ADB_IME_LEGACY_PACKAGE)) return false;
+      const current = parseCurrentIme(
+        await this.shell.run(["settings", "get", "secure", "default_input_method"], 1e4)
+      );
+      if (current === ADB_IME_LEGACY_ID) {
+        const listed = await this.shell.run(["ime", "list", "-s"], 15e3);
+        const fallback = String(listed || "").split(/\r?\n/).map((line) => line.trim()).filter((id) => id && id !== ADB_IME_LEGACY_ID).find((id) => id !== ADB_IME_ID) || "";
+        if (fallback) await this.shell.run(["ime", "set", fallback], 15e3);
+      }
+      try {
+        await this.shell.run(["ime", "disable", ADB_IME_LEGACY_ID], 15e3);
+      } catch {
+      }
+      const apps = new DeviceApps(this.adb);
+      await apps.uninstall(ADB_IME_LEGACY_PACKAGE);
+      if (this.previousIme === ADB_IME_LEGACY_ID) {
+        this.previousIme = "";
+        storePrevIme(this.serial, "");
+      }
+      return true;
+    }
+    /** 手机上已装插件的 versionCode；读不到按 0 处理（当作旧版，触发升级） */
+    async pluginVersionCode() {
+      try {
+        const out = String(
+          await this.shell.run(["dumpsys", "package", ADB_IME_PACKAGE], 2e4) || ""
+        );
+        const m = /versionCode=(\d+)/.exec(out);
+        return m ? Number(m[1]) : 0;
+      } catch {
+        return 0;
+      }
     }
     async installFromBundle(blob, onProgress) {
       if (!this.ready) throw new Error("ADB \u672A\u8FDE\u63A5");
       const apps = new DeviceApps(this.adb);
-      return await apps.install(blob, onProgress);
+      await this.uninstallLegacy();
+      try {
+        return await apps.install(blob, onProgress);
+      } catch (e) {
+        const msg = String(e?.message || e);
+        if (!/UPDATE_INCOMPATIBLE|signatures do not match|签名|INSTALL_FAILED/i.test(msg)) {
+          throw e;
+        }
+        await apps.uninstall(ADB_IME_PACKAGE);
+        return await apps.install(blob, onProgress);
+      }
+    }
+    /** 授予写系统设置权限：断联后插件要靠它把输入法/息屏时间改回去 */
+    async grantSecureSettings() {
+      if (!this.ready) return false;
+      try {
+        await this.shell.run(
+          ["pm", "grant", ADB_IME_PACKAGE, "android.permission.WRITE_SECURE_SETTINGS"],
+          15e3
+        );
+        return true;
+      } catch {
+        return false;
+      }
     }
     async fetchBundle() {
       const res = await fetch(ADB_APK_URL, { cache: "no-store" });
@@ -16622,6 +16571,7 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
     "rot-l": '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12H8"/>',
     "rot-0": '<rect x="7" y="3" width="10" height="18" rx="2"/>',
     "rot-r": '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h6"/>',
+    "flip-h": '<rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5" stroke-dasharray="3 2"/><path d="M12 3v18" stroke-dasharray="1 3"/>',
     stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
     "fs-full": '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'
   };
@@ -16949,39 +16899,79 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
     const fsLbl = $("btn-fs-fullscreen")?.querySelector(".lbl3");
     if (fsLbl) fsLbl.textContent = label;
   }
-  function handleShortcut(e) {
-    if (e.repeat || e.defaultPrevented) return false;
-    if (e.key === "Escape" && e.shiftKey) {
-      e.preventDefault();
-      $("btn-stop")?.click();
-      return true;
+  document.addEventListener("fullscreenchange", () => {
+    const root = $("mirror-layout");
+    if (!root) return;
+    const on2 = !!document.fullscreenElement;
+    root.classList.toggle("is-fullscreen", on2);
+    setFsButtonLabel(on2);
+    if ($("fs-float")) $("fs-float").hidden = !on2;
+    fitCanvas();
+  });
+  function isFullscreenOn() {
+    return !!document.fullscreenElement || !!$("mirror-layout")?.classList.contains("is-fullscreen");
+  }
+  async function exitFullscreenOnly() {
+    const root = $("mirror-layout");
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen?.();
+      } catch {
+      }
     }
-    if (e.ctrlKey || e.metaKey || e.altKey) return false;
-    const key = String(e.key || "").toLowerCase();
-    if (key === "h") {
-      e.preventDefault();
-      toggleFullscreen();
-      return true;
-    }
-    if (key === "m") {
-      e.preventDefault();
-      $("btn-mute")?.click();
-      return true;
+    if (root) root.classList.remove("is-fullscreen");
+    setFsButtonLabel(false);
+    if ($("fs-float")) $("fs-float").hidden = true;
+    fitCanvas();
+  }
+  async function escapeExit() {
+    const guide = $("guide-panel");
+    if (guide && !guide.hidden) {
+      $("btn-guide-close")?.click();
+      return;
     }
     const ui = window.__appUI;
-    if (key === "i" || key === "v") {
-      e.preventDefault();
-      ui?.setFocus?.();
-      return true;
+    if (ui?.isFocus?.()) ui.setFocus(false);
+    if (isFullscreenOn()) await exitFullscreenOnly();
+  }
+  function handleShortcut(e) {
+    if (e.repeat || e.defaultPrevented) return false;
+    const ui = window.__appUI;
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      switch (e.code) {
+        case "KeyP":
+          e.preventDefault();
+          toggleFullscreen();
+          return true;
+        case "KeyO":
+          e.preventDefault();
+          $("btn-mute")?.click();
+          return true;
+        case "KeyI":
+          e.preventDefault();
+          ui?.setFocus?.();
+          return true;
+        case "KeyM":
+          e.preventDefault();
+          setViewFlip();
+          return true;
+        case "KeyU":
+          e.preventDefault();
+          ui?.toggleRailDrawer?.();
+          return true;
+        case "KeyX":
+          e.preventDefault();
+          $("btn-stop")?.click();
+          return true;
+        default:
+          return false;
+      }
     }
-    if (key === "o") {
-      e.preventDefault();
-      ui?.toggleRailDrawer?.();
-      return true;
-    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return false;
     if (e.key === "Escape") {
       e.preventDefault();
-      ui?.setFocus?.(false);
+      escapeExit().catch(() => {
+      });
       return true;
     }
     return false;
@@ -17039,18 +17029,29 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       maxW = Math.max(120, rect.width - padX - GAP * 2);
       maxH = Math.max(120, rect.height - padY - GAP * 2);
     }
-    let dw = maxW;
-    let dh = dw / ratio;
-    if (dh > maxH) {
-      dh = maxH;
+    let dw;
+    let dh;
+    const rot = Number(canvas.dataset.rotate || 0) % 360;
+    if (rot === 90 || rot === 270) {
+      dh = Math.min(maxW, maxH / ratio);
       dw = dh * ratio;
+    } else {
+      dw = maxW;
+      dh = dw / ratio;
+      if (dh > maxH) {
+        dh = maxH;
+        dw = dh * ratio;
+      }
     }
-    const rot = Number(canvas.dataset.rotate || 0);
+    const flip = canvas.dataset.flip === "1";
     canvas.style.width = Math.round(dw) + "px";
     canvas.style.height = Math.round(dh) + "px";
     canvas.style.objectFit = "fill";
     canvas.style.transformOrigin = "center center";
-    canvas.style.transform = rot ? "rotate(" + rot + "deg)" : "none";
+    const transforms = [];
+    if (flip) transforms.push("scaleX(-1)");
+    if (rot) transforms.push("rotate(" + rot + "deg)");
+    canvas.style.transform = transforms.length ? transforms.join(" ") : "none";
     positionHud(canvas);
   }
   function positionHud() {
@@ -17062,6 +17063,40 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
     canvas.dataset.rotate = String(deg || 0);
     fitCanvas();
     toast(deg ? "\u753B\u9762\u65CB\u8F6C " + deg + "\xB0" : "\u753B\u9762\u5DF2\u56DE\u6B63");
+  }
+  var FLIP_KEY = "scrcpy-monitor-flip";
+  var flipOn = false;
+  try {
+    flipOn = localStorage.getItem(FLIP_KEY) === "1";
+  } catch {
+    flipOn = false;
+  }
+  function syncFlipButtons(on2) {
+    document.querySelectorAll('[data-act="flip-h"]').forEach((btn) => {
+      btn.classList.toggle("is-active", on2);
+      btn.setAttribute("aria-pressed", String(on2));
+    });
+  }
+  function applyFlipToCanvas(canvas) {
+    if (!canvas) return;
+    if (flipOn) canvas.dataset.flip = "1";
+    else delete canvas.dataset.flip;
+    syncFlipButtons(flipOn);
+  }
+  function setViewFlip(on2) {
+    flipOn = typeof on2 === "boolean" ? on2 : !flipOn;
+    const canvas = document.querySelector("#stage canvas");
+    if (canvas) {
+      applyFlipToCanvas(canvas);
+      fitCanvas();
+    } else {
+      syncFlipButtons(flipOn);
+    }
+    try {
+      localStorage.setItem(FLIP_KEY, flipOn ? "1" : "0");
+    } catch {
+    }
+    toast(flipOn ? "\u955C\u50CF\u5DF2\u5F00\u542F" : "\u955C\u50CF\u5DF2\u5173\u95ED", flipOn ? "\u753B\u9762\u5DE6\u53F3\u7FFB\u8F6C\uFF0C\u518D\u70B9\u4E00\u6B21\u6216\u6309 Alt+M \u8FD8\u539F" : "");
   }
   async function pcShot() {
     const blob = await mirror.snapshot();
@@ -17120,12 +17155,14 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       "rot-l": () => setViewRotate(270),
       "rot-0": () => setViewRotate(0),
       "rot-r": () => setViewRotate(90),
+      "flip-h": () => setViewFlip(),
       stop: () => $("btn-stop")?.click(),
       "fs-full": () => toggleFullscreen()
     };
     const fn = map[act];
     if (!fn) return;
-    if (act !== "rot-l" && act !== "rot-0" && act !== "rot-r" && act !== "stop" && !ctrl) {
+    const viewOnly = act === "rot-l" || act === "rot-0" || act === "rot-r" || act === "flip-h" || act === "stop";
+    if (!viewOnly && !ctrl) {
       toast("\u8BF7\u5148\u8FDE\u63A5\u8BBE\u5907");
       return;
     }
@@ -17211,6 +17248,16 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
     sink.addEventListener("keydown", async (e) => {
       if (e.isComposing || composing) return;
       if (handleShortcut(e)) return;
+      if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
+        e.preventDefault();
+        clearTimeout(timer);
+        flush();
+        copySelectionToPc().catch((err) => {
+          logLine("error", "\u590D\u5236\u5230\u7535\u8111\u5931\u8D25 " + String(err?.message || err));
+          toast("\u590D\u5236\u5230\u7535\u8111\u5931\u8D25", String(err?.message || err));
+        });
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && (e.key === "v" || e.key === "V")) {
         e.preventDefault();
         try {
@@ -17318,6 +17365,7 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
     document.addEventListener("pointercancel", _globalRelease);
     document.addEventListener("visibilitychange", _globalVis);
     bindKeyboardSink(controller, canvas);
+    applyFlipToCanvas(canvas);
     fitCanvas();
   }
   var devicePanels = null;
@@ -18079,11 +18127,18 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       const st = await textInput.status();
       const inUse = st.current === ADB_IME_ID;
       if (!st.installed) {
-        label.textContent = "\u4E2D\u6587\u8F93\u5165\uFF1A\u672A\u5B89\u88C5\u63D2\u4EF6";
+        label.textContent = st.legacyInstalled ? "\u4E2D\u6587\u8F93\u5165\uFF1A\u68C0\u6D4B\u5230\u65E7\u7248 ADBKeyboard\uFF08\u5C06\u5148\u5378\u8F7D\uFF09" : "\u4E2D\u6587\u8F93\u5165\uFF1A\u672A\u5B89\u88C5\u63D2\u4EF6";
         if (setup) {
           setup.disabled = false;
           setup.hidden = false;
-          setup.textContent = "\u5B89\u88C5\u4E2D\u6587\u8F93\u5165\u63D2\u4EF6";
+          setup.textContent = st.legacyInstalled ? "\u5378\u8F7D\u65E7\u7248\u5E76\u5B89\u88C5" : "\u5B89\u88C5\u4E2D\u6587\u8F93\u5165\u63D2\u4EF6";
+        }
+      } else if (st.outdated) {
+        label.textContent = "\u4E2D\u6587\u8F93\u5165\uFF1A\u63D2\u4EF6\u9700\u5347\u7EA7\uFF08\u65E7\u7248\u65E0\u5207\u6362\u5DE5\u5177\u6761\uFF09";
+        if (setup) {
+          setup.disabled = false;
+          setup.hidden = false;
+          setup.textContent = "\u5347\u7EA7\u6295\u5C4F\u8F93\u5165\u52A9\u624B";
         }
       } else if (!st.enabled) {
         label.textContent = "\u4E2D\u6587\u8F93\u5165\uFF1A\u63D2\u4EF6\u672A\u542F\u7528";
@@ -18093,7 +18148,7 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
           setup.textContent = "\u542F\u7528\u63D2\u4EF6";
         }
       } else if (inUse) {
-        label.textContent = "\u4E2D\u6587\u8F93\u5165\uFF1A\u4F7F\u7528\u4E2D\uFF08ADB \u8F93\u5165\u6CD5\uFF09";
+        label.textContent = "\u4E2D\u6587\u8F93\u5165\uFF1A\u4F7F\u7528\u4E2D\uFF08\u6295\u5C4F\u8F93\u5165\u52A9\u624B\uFF09";
         if (setup) {
           setup.disabled = true;
           setup.hidden = true;
@@ -18103,7 +18158,7 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
         if (setup) {
           setup.disabled = false;
           setup.hidden = false;
-          setup.textContent = "\u5207\u6362\u5230 ADB \u8F93\u5165\u6CD5";
+          setup.textContent = "\u5207\u6362\u5230\u6295\u5C4F\u8F93\u5165\u52A9\u624B";
         }
       }
       if (restore) restore.hidden = !inUse;
@@ -18119,11 +18174,16 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
   async function ensureChineseInput({ interactive = false } = {}) {
     if (!textInput) throw new Error("\u8BF7\u5148\u8FDE\u63A5\u8BBE\u5907");
     let st = await textInput.status();
-    if (!st.installed) {
-      if (interactive && !confirm("\u4E2D\u6587\u8F93\u5165\u9700\u8981\u5728\u624B\u673A\u4E0A\u88C5\u4E00\u4E2A\u5F00\u6E90\u8F93\u5165\u6CD5\u63D2\u4EF6 ADBKeyboard\uFF08\u7EA6 18KB\uFF0CGPL-2.0\uFF09\u3002\u5B89\u88C5\u5E76\u542F\u7528\uFF1F")) {
+    const needInstall = !st.installed || st.outdated;
+    if (needInstall) {
+      const tip = st.legacyInstalled ? "\u624B\u673A\u4E0A\u8FD8\u6709\u65E7\u7248 ADBKeyboard\uFF0C\u4F1A\u5148\u5378\u8F7D\u5B83\u518D\u88C5\u65B0\u7248\uFF0C\u88C5\u5B8C\u542F\u7528\u3002\u7EE7\u7EED\uFF1F" : "\u4E2D\u6587\u8F93\u5165\u9700\u8981\u5728\u624B\u673A\u4E0A\u88C5\u300C\u6295\u5C4F\u8F93\u5165\u52A9\u624B\u300D\uFF08ADB \u8F93\u5165\u6CD5\uFF0C\u7EA6 18KB\uFF0CGPL-2.0\uFF09\u2014\u2014\u5B83\u81EA\u5E26\u65AD\u8054\u770B\u95E8\u72D7\uFF0C\u65AD\u7EBF\u540E\u4F1A\u81EA\u52A8\u628A\u8F93\u5165\u6CD5\u5207\u56DE\u53BB\u3002\u5B89\u88C5\u5E76\u542F\u7528\uFF1F";
+      if (interactive && !confirm(tip)) {
         throw new Error("\u5DF2\u53D6\u6D88\u5B89\u88C5\u4E2D\u6587\u8F93\u5165\u63D2\u4EF6");
       }
-      toast("\u6B63\u5728\u5B89\u88C5\u4E2D\u6587\u8F93\u5165\u63D2\u4EF6", "\u7EA6 18KB\uFF0C\u53EA\u4F1A\u7528\u6765\u628A\u7535\u8111\u4E0A\u7684\u5B57\u9001\u8FDB\u624B\u673A\u8F93\u5165\u6846");
+      toast(
+        st.installed ? "\u6B63\u5728\u5347\u7EA7\u4E2D\u6587\u8F93\u5165\u63D2\u4EF6" : st.legacyInstalled ? "\u6B63\u5728\u66FF\u6362\u65E7\u7248 ADBKeyboard" : "\u6B63\u5728\u5B89\u88C5\u4E2D\u6587\u8F93\u5165\u63D2\u4EF6",
+        st.installed ? "\u65E7\u7248\u6CA1\u6709\u5207\u6362\u5DE5\u5177\u6761\uFF0C\u6B63\u5728\u66FF\u6362\u4E3A\u65B0\u7248" : st.legacyInstalled ? "\u5148\u5378\u8F7D com.android.adbkeyboard\uFF0C\u518D\u88C5\u6295\u5C4F\u8F93\u5165\u52A9\u624B" : "\u7EA6 18KB\uFF0C\u53EA\u4F1A\u7528\u6765\u628A\u7535\u8111\u4E0A\u7684\u5B57\u9001\u8FDB\u624B\u673A\u8F93\u5165\u6846"
+      );
       const blob = await textInput.fetchBundle();
       await textInput.installFromBundle(blob, (p) => {
         if (p?.phase === "install") toast("\u6B63\u5728\u5B89\u88C5\u63D2\u4EF6", "APK \u5DF2\u63A8\u9001\uFF0C\u6B63\u5728\u5B89\u88C5\u2026");
@@ -18134,13 +18194,20 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       });
       st = await textInput.status();
       if (!st.installed) throw new Error("\u63D2\u4EF6\u5B89\u88C5\u540E\u4ECD\u672A\u68C0\u6D4B\u5230\uFF0C\u8BF7\u91CD\u8BD5");
+      if (st.outdated) throw new Error("\u63D2\u4EF6\u7248\u672C\u4ECD\u662F\u65E7\u7684\uFF0C\u8BF7\u624B\u52A8\u5378\u8F7D ADBKeyboard \u540E\u91CD\u8BD5");
+    } else if (st.legacyInstalled) {
+      try {
+        await textInput.uninstallLegacy();
+      } catch {
+      }
     }
+    await textInput.grantSecureSettings();
     if (!st.enabled) await textInput.enable();
     const wasActive = !!st.active;
     await textInput.activate();
     await refreshImeStatus();
     if (!wasActive && textInput.active) {
-      toast("\u4E2D\u6587\u8F93\u5165\u5DF2\u5C31\u7EEA", "\u624B\u673A\u5DF2\u5207\u5230 ADB \u8F93\u5165\u6CD5\uFF1B\u4E0D\u7528\u65F6\u70B9\u300C\u6062\u590D\u624B\u673A\u8F93\u5165\u6CD5\u300D");
+      toast("\u4E2D\u6587\u8F93\u5165\u5DF2\u5C31\u7EEA", "\u624B\u673A\u5DF2\u5207\u5230\u6295\u5C4F\u8F93\u5165\u52A9\u624B\uFF1B\u4E0D\u7528\u65F6\u70B9\u300C\u6062\u590D\u624B\u673A\u8F93\u5165\u6CD5\u300D");
     }
     return true;
   }
@@ -18375,6 +18442,34 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
       toast("\u8BFB\u53D6\u624B\u673A\u526A\u8D34\u677F\u5931\u8D25", String(e?.message || e));
     }
   });
+  async function copySelectionToPc() {
+    if (!ctrl) {
+      toast("\u8BF7\u5148\u8FDE\u63A5\u8BBE\u5907");
+      return;
+    }
+    const text = await ctrl.copySelection();
+    if (text == null) {
+      toast("\u672A\u8BFB\u5230\u624B\u673A\u526A\u8D34\u677F", "\u8BF7\u5148\u5728\u624B\u673A\u4E0A\u9009\u4E2D\u6587\u5B57\uFF0C\u518D\u6309 Ctrl+C");
+      return;
+    }
+    if (!text) {
+      toast("\u624B\u673A\u526A\u8D34\u677F\u4E3A\u7A7A", "\u9009\u4E2D\u7684\u5185\u5BB9\u53EF\u80FD\u8FD8\u6CA1\u590D\u5236\u5230\u526A\u8D34\u677F");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (err) {
+      const box2 = $("clipboard-input");
+      if (box2) box2.value = text;
+      toast("\u6D4F\u89C8\u5668\u62D2\u7EDD\u5199\u5165\u526A\u8D34\u677F", "\u5185\u5BB9\u5DF2\u653E\u8FDB\u300C\u6587\u672C\u8F93\u5165\u300D\u6846\uFF0C\u53EF\u624B\u52A8\u590D\u5236");
+      logLine("warn", "clipboard copy write denied: " + String(err?.message || err));
+      return;
+    }
+    const box = $("clipboard-input");
+    if (box) box.value = text;
+    toast("\u5DF2\u590D\u5236\u624B\u673A\u5185\u5BB9\u5230\u7535\u8111", clipPreview(text));
+    logLine("ok", "clipboard copy len=" + text.length);
+  }
   (function bindFsInput() {
     const box = $("fs-input");
     if (!box) return;
@@ -18468,6 +18563,7 @@ registerProcessor("${PCM_PROCESSOR_NAME}", PcmSink);
   (async () => {
     applySettings(loadSettings());
     bindSettingsSaver();
+    syncFlipButtons(flipOn);
     try {
       const d = await new AdbMirror({ stage: $("stage") }).diagnose();
       logLine(

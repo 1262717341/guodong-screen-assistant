@@ -1,17 +1,23 @@
 /**
- * 中文文本注入：ADBKeyboard 输入法插件
+ * 中文文本注入：投屏输入助手（ADB 输入法）
  *
  * 背景：安卓的 `input text` 只能送 ASCII；scrcpy 的 SET_CLIPBOARD(paste=true)
- * 在 Android 13+ / HyperOS 上经常被系统拦掉。ADBKeyboard（GPL-2.0，senzhk）
- * 是一个不显示界面的输入法，收到 `ADB_INPUT_B64` 广播后用 InputConnection
- * 直接把整段文字 commit 到当前输入框，汉字/emoji 都能过，不依赖剪贴板。
+ * 在 Android 13+ / HyperOS 上经常被系统拦掉。投屏输入助手（GPL-2.0，基于 senzhk 的
+ * ADBKeyboard 修改）收到 `ADB_INPUT_B64` 广播后用 InputConnection 直接把整段文字
+ * commit 到当前输入框，汉字/emoji 都能过，不依赖剪贴板；同时自带一条工具条
+ * （切换输入法 / 收起）与断联看门狗。
  */
 import { AdbShell, DeviceApps } from "./device-tools.js";
 
-export const ADB_IME_PACKAGE = "com.android.adbkeyboard";
-export const ADB_IME_ID = "com.android.adbkeyboard/.AdbIME";
-export const ADB_IME_LABEL = "ADB 输入法";
-export const ADB_APK_URL = "./assets/adbkeyboard/ADBKeyboard.apk";
+export const ADB_IME_PACKAGE = "com.scrcpy.imeassistant";
+export const ADB_IME_ID = "com.scrcpy.imeassistant/.AdbIME";
+export const ADB_IME_LABEL = "投屏输入助手";
+export const ADB_APK_URL = "./assets/ime-assistant/ime-assistant.apk";
+/** 旧上游 ADBKeyboard 的包名：与自研包不同名，装新版前必须先卸掉，避免两个输入法并存 */
+export const ADB_IME_LEGACY_PACKAGE = "com.android.adbkeyboard";
+export const ADB_IME_LEGACY_ID = "com.android.adbkeyboard/.AdbIME";
+/** 随包分发的插件 versionCode（新包名从 1 起） */
+export const ADB_IME_MIN_VERSION = 1;
 
 /** 是否含非 ASCII（中文、emoji 等） */
 export function hasNonAscii(text) {
@@ -93,18 +99,100 @@ export class DeviceTextInput {
   async status() {
     if (!this.ready) throw new Error("ADB 未连接");
     const installedOut = await this.shell.run(["pm", "list", "packages", ADB_IME_PACKAGE], 15000);
+    const legacyOut = await this.shell.run(["pm", "list", "packages", ADB_IME_LEGACY_PACKAGE], 15000);
     const listedOut = await this.shell.run(["ime", "list", "-s"], 15000);
     const currentOut = await this.shell.run(["settings", "get", "secure", "default_input_method"], 10000);
     const installed = packageListHas(installedOut, ADB_IME_PACKAGE);
+    const legacyInstalled = packageListHas(legacyOut, ADB_IME_LEGACY_PACKAGE);
     const enabled = imeListHas(listedOut, ADB_IME_ID);
     const current = parseCurrentIme(currentOut);
-    return { installed, enabled, current, active: this.active && current === ADB_IME_ID };
+    const versionCode = installed ? await this.pluginVersionCode() : 0;
+    return {
+      installed,
+      legacyInstalled,
+      enabled,
+      current,
+      versionCode,
+      outdated: installed && versionCode < ADB_IME_MIN_VERSION,
+      active: this.active && current === ADB_IME_ID,
+    };
+  }
+
+  /** 卸载旧上游 ADBKeyboard（同功能、不同包名）。若它正被系统当默认输入法，先切走再卸 */
+  async uninstallLegacy() {
+    if (!this.ready) return false;
+    const legacyOut = await this.shell.run(["pm", "list", "packages", ADB_IME_LEGACY_PACKAGE], 15000);
+    if (!packageListHas(legacyOut, ADB_IME_LEGACY_PACKAGE)) return false;
+    const current = parseCurrentIme(
+      await this.shell.run(["settings", "get", "secure", "default_input_method"], 10000)
+    );
+    if (current === ADB_IME_LEGACY_ID) {
+      // 先把默认输入法切到别的已启用输入法，否则卸载会留下"无输入法"的空档
+      const listed = await this.shell.run(["ime", "list", "-s"], 15000);
+      const fallback = String(listed || "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((id) => id && id !== ADB_IME_LEGACY_ID)
+        .find((id) => id !== ADB_IME_ID) || "";
+      if (fallback) await this.shell.run(["ime", "set", fallback], 15000);
+    }
+    try {
+      await this.shell.run(["ime", "disable", ADB_IME_LEGACY_ID], 15000);
+    } catch {
+      /* 已停用时忽略 */
+    }
+    const apps = new DeviceApps(this.adb);
+    await apps.uninstall(ADB_IME_LEGACY_PACKAGE);
+    if (this.previousIme === ADB_IME_LEGACY_ID) {
+      this.previousIme = "";
+      storePrevIme(this.serial, "");
+    }
+    return true;
+  }
+
+  /** 手机上已装插件的 versionCode；读不到按 0 处理（当作旧版，触发升级） */
+  async pluginVersionCode() {
+    try {
+      const out = String(
+        (await this.shell.run(["dumpsys", "package", ADB_IME_PACKAGE], 20000)) || ""
+      );
+      const m = /versionCode=(\d+)/.exec(out);
+      return m ? Number(m[1]) : 0;
+    } catch {
+      return 0;
+    }
   }
 
   async installFromBundle(blob, onProgress) {
     if (!this.ready) throw new Error("ADB 未连接");
     const apps = new DeviceApps(this.adb);
-    return await apps.install(blob, onProgress);
+    // 装新版前先清掉旧上游 ADBKeyboard，避免手机上留两个同名输入法
+    await this.uninstallLegacy();
+    try {
+      return await apps.install(blob, onProgress);
+    } catch (e) {
+      // 同名旧包签名不一致时覆盖安装会被拒：卸掉重装一次，随后由上层重新启用并授权。
+      const msg = String(e?.message || e);
+      if (!/UPDATE_INCOMPATIBLE|signatures do not match|签名|INSTALL_FAILED/i.test(msg)) {
+        throw e;
+      }
+      await apps.uninstall(ADB_IME_PACKAGE);
+      return await apps.install(blob, onProgress);
+    }
+  }
+
+  /** 授予写系统设置权限：断联后插件要靠它把输入法/息屏时间改回去 */
+  async grantSecureSettings() {
+    if (!this.ready) return false;
+    try {
+      await this.shell.run(
+        ["pm", "grant", ADB_IME_PACKAGE, "android.permission.WRITE_SECURE_SETTINGS"],
+        15000
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async fetchBundle() {

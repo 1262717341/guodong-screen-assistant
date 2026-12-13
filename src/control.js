@@ -5,6 +5,7 @@
 import {
   AndroidKeyCode,
   AndroidKeyEventAction,
+  AndroidKeyEventMeta,
   AndroidMotionEventAction,
   AndroidMotionEventButton,
   AndroidScreenPowerMode,
@@ -29,6 +30,8 @@ export class DeviceController {
     this._textTimer = null;
     this._clipWaiters = [];
     this._clipDrained = false;
+    /** 最近一次从手机剪贴板流收到的文本 */
+    this._lastClipboard = null;
     /** 写入异常回调：(err, where) => void，供页面打日志/提示 */
     this.onError = typeof hooks.onError === "function" ? hooks.onError : () => {};
   }
@@ -77,28 +80,72 @@ export class DeviceController {
         const { done, value } = await reader.read();
         if (done) break;
         if (typeof value !== "string") continue;
+        this._lastClipboard = value;
         const waiters = this._clipWaiters.splice(0);
         for (const w of waiters) w(value);
       }
     })().catch(() => {});
   }
 
-  /** 主动读取手机剪贴板(GET_CLIPBOARD),返回文本;超时返回 null */
+  /** 等一条新的手机剪贴板值；超时返回 null（并从等待队列里摘掉自己） */
+  _waitClipboard(timeoutMs) {
+    return new Promise((resolve) => {
+      const entry = (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      };
+      const timer = setTimeout(() => {
+        const i = this._clipWaiters.indexOf(entry);
+        if (i >= 0) this._clipWaiters.splice(i, 1);
+        resolve(null);
+      }, timeoutMs);
+      this._clipWaiters.push(entry);
+    });
+  }
+
+  /**
+   * 发送 GET_CLIPBOARD。协议为「1 字节消息类型 + 1 字节 copyKey」，
+   * 两者缺一不可：少写 copyKey 会让服务端把下一条消息的类型字节当成 copyKey 吃掉，
+   * 从此整条控制流错位，十几秒后抛「Unknown event type」并断开投屏。
+   * copyKey: 0 = 不复制，1 = 让手机执行一次复制（KEYCODE_COPY），2 = 剪切。
+   */
+  async _requestClipboard(copyKey) {
+    const c = this.controller;
+    if (!c) throw new Error("控制通道未连接");
+    await this._write(() => c.write(new Uint8Array([8, copyKey])), "getClipboard");
+  }
+
+  /** 主动读取手机剪贴板,返回文本;超时返回 null */
   async getDeviceClipboard(timeoutMs = 1500) {
     const c = this.client?.controller;
     if (!c) throw new Error("ADB 未连接");
-    this._ensureClipboardDrain();
     if (!this.client?.clipboard) throw new Error("剪贴板流不可用");
-    const wait = new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), timeoutMs);
-      this._clipWaiters.push((v) => {
-        clearTimeout(timer);
-        resolve(v);
-      });
-    });
-    // ScrcpyControlMessageType.GetClipboard = 8(3.x 协议,仅 1 字节)
-    await c.write(new Uint8Array([8]));
+    this._ensureClipboardDrain();
+    // 服务端默认开着剪贴板自动同步：内容一变就主动推过来，这里直接用最近一次收到的值
+    if (this._lastClipboard != null) return this._lastClipboard;
+    const wait = this._waitClipboard(timeoutMs);
+    await this._requestClipboard(0);
     return await wait;
+  }
+
+  /**
+   * 让手机执行一次「复制」，再把手机剪贴板读回来。
+   * 复制交给服务端的 copyKey=1（等价于按一次 KEYCODE_COPY，Android 7+ 对输入框最直接），
+   * 读不到再退回 Ctrl+C 组合键，兼容只认组合键、不认 KEYCODE_COPY 的应用。
+   * 返回 null 表示没读到。
+   */
+  async copySelection() {
+    const c = this.controller;
+    if (!c) throw new Error("控制通道未连接");
+    this._ensureClipboardDrain();
+    const wait = this._waitClipboard(800);
+    await this._requestClipboard(1);
+    let text = await wait;
+    if (text == null) {
+      await this.tapKey(AndroidKeyCode.KeyC, AndroidKeyEventMeta.Ctrl);
+      text = await this._waitClipboard(700);
+    }
+    return text;
   }
 
   get controller() {
@@ -111,48 +158,42 @@ export class DeviceController {
     return { w, h };
   }
 
-  /** 画布坐标 → 设备像素坐标 */
+  /** 画布坐标 → 设备像素坐标（支持旋转与镜像） */
   toDevice(clientX, clientY, el) {
     const { w, h } = this._dims();
     if (!w || !h) return { x: 0, y: 0 };
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) return { x: 0, y: 0 };
 
-    // 处理 object-fit: contain 的黑边（全屏时常把 canvas 拉满再 contain）
-    const videoRatio = w / h;
-    const boxRatio = rect.width / rect.height;
-    let drawW = rect.width;
-    let drawH = rect.height;
-    let drawLeft = rect.left;
-    let drawTop = rect.top;
-    if (boxRatio > videoRatio) {
-      // 两侧黑边
-      drawW = rect.height * videoRatio;
-      drawLeft = rect.left + (rect.width - drawW) / 2;
-    } else if (boxRatio < videoRatio) {
-      // 上下黑边
-      drawH = rect.width / videoRatio;
-      drawTop = rect.top + (rect.height - drawH) / 2;
+    // 画布按帧比例精确排版（object-fit: fill），旋转/镜像都只是绕中心的 CSS transform。
+    // 因此以「变换后外框的中心」为原点，先按屏幕空间逆变换回画布本地坐标：
+    // 镜像 scaleX(-1) 在屏幕空间最后施加（transform 串里写在最左边），逆变换先把它抵消；
+    // 再按旋转角逆时针转回；最后除以元素布局尺寸得到 0~1 归一化位置。
+    // 变换不改中心，所以 rect 中心与未变换时的中心重合，旋转 90°/270° 外框宽高互换也不影响。
+    const bw = el.offsetWidth || rect.width;
+    const bh = el.offsetHeight || rect.height;
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    let dx = clientX - centerX;
+    let dy = clientY - centerY;
+    if (el.dataset.flip === "1") {
+      dx = -dx;
+    }
+    const rot = ((Number(el.dataset.rotate || 0) % 360) + 360) % 360;
+    if (rot) {
+      const rad = (rot * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const lx = dx * cos + dy * sin;
+      const ly = -dx * sin + dy * cos;
+      dx = lx;
+      dy = ly;
     }
 
-    let nx = (clientX - drawLeft) / drawW;
-    let ny = (clientY - drawTop) / drawH;
+    let nx = dx / bw + 0.5;
+    let ny = dy / bh + 0.5;
     nx = Math.min(1, Math.max(0, nx));
     ny = Math.min(1, Math.max(0, ny));
-    // 画面旋转时映射回设备坐标
-    const rot = Number(el.dataset.rotate || 0);
-    if (rot === 90) {
-      const t0 = nx;
-      nx = 1 - ny;
-      ny = t0;
-    } else if (rot === 180) {
-      nx = 1 - nx;
-      ny = 1 - ny;
-    } else if (rot === 270) {
-      const t0 = nx;
-      nx = ny;
-      ny = 1 - t0;
-    }
     return { x: nx * w, y: ny * h };
   }
 

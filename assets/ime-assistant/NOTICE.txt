@@ -1,0 +1,22 @@
+投屏输入助手（ADB 输入法 + 看门狗）
+=====================================
+
+包名：com.scrcpy.imeassistant（与旧上游 com.android.adbkeyboard 不同名，安装新版会先卸载旧包）
+组件：com.scrcpy.imeassistant/.AdbIME
+版本：5.0.1（versionCode 5）
+基础：senzhk/ADBKeyBoard（GPL-2.0），本仓库为修改版
+源码：https://github.com/1262717341/scrcpy-ime-assistant
+
+相对上游的改动：
+1. 新增输入法工具条：显示电脑端心跳状态，提供「切换输入法」「收起」两个按钮。
+   「切换输入法」调用系统 InputMethodManager.showInputMethodPicker()，
+   断联后即便网页已关闭，也能在手机上直接切回原输入法。
+2. 新增 WatchdogService：网页每 2 秒通过 ADB 广播 com.scrcpy.ime.HEARTBEAT 喂心跳，
+   超过 5 秒收不到即认为电脑端断开，用 WRITE_SECURE_SETTINGS 把默认输入法与
+   息屏时间恢复成投屏前的值；常驻通知同时作为「切换输入法」入口。
+3. 新增 BOOT_COMPLETED 自愈：手机重启后重新布防，处理上次残留的输入法/常亮状态。
+4. 保留原注入协议 ADB_INPUT_B64 / ADB_INPUT_TEXT / ADB_CLEAR_TEXT，行为不变。
+
+分发说明：
+    本组件以独立程序形式随安装包分发（mere aggregation）。根据 GPL-2.0，
+    完整源码可从上述仓库获取。
