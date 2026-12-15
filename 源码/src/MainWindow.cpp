@@ -399,6 +399,18 @@ void MainWindow::buildUi()
             if (m_statusPage)
                 m_statusPage->appendLog(text);
         });
+        // 画面上的键盘输入按旧版 5.0 的规则上屏：ASCII 走 scrcpy 注键，中文走输入法插件广播
+        connect(m_stage->view(), &MirrorView::textInputRequested, this, [this](const QString &text) {
+            if (!m_session->isStreaming())
+                return;
+            ImeHelper::sendTextSmart(m_adb, m_session, m_serial, text,
+                                     [this](bool ok, const QString &msg) {
+                                         if (!ok)
+                                             notify(QStringLiteral("文字上屏失败"), msg, true);
+                                         else if (!msg.isEmpty())
+                                             notify(msg);
+                                     });
+        });
     }
 
     m_rail = new RailBar(QString::fromLatin1(AppInfo::kVersion), m_root);
@@ -1429,6 +1441,17 @@ void MainWindow::enterFullscreen()
 
     m_fullView = new MirrorView(m_fullWindow);
     m_fullView->setSession(m_session);
+    connect(m_fullView, &MirrorView::textInputRequested, this, [this](const QString &text) {
+        if (!m_session->isStreaming())
+            return;
+        ImeHelper::sendTextSmart(m_adb, m_session, m_serial, text,
+                                 [this](bool ok, const QString &msg) {
+                                     if (!ok)
+                                         notify(QStringLiteral("文字上屏失败"), msg, true);
+                                     else if (!msg.isEmpty())
+                                         notify(msg);
+                                 });
+    });
     m_fullView->setVideoSize(QSize(m_session->videoWidth(), m_session->videoHeight()));
     m_fullView->setViewRotation(m_viewRotation);
     m_fullView->setViewMirrored(m_viewMirrored);
@@ -1586,12 +1609,24 @@ void MainWindow::buildFullscreenDock()
     // 浮条窄，图标 + 五个字容易挤在一起：这里只用文字，靠底色承担主操作感
     send->setMinimumHeight(int(36 * k));
     send->setCursor(Qt::PointingHandCursor);
-    connect(send, &QAbstractButton::clicked, this, [this, input]() {
-        if (input->text().isEmpty() || !m_session->isStreaming())
+    auto sendFsText = [this, input]() {
+        const QString text = input->text();
+        if (text.isEmpty() || !m_session->isStreaming())
             return;
-        m_session->sendText(input->text());
-        input->clear();
-    });
+        ImeHelper::sendTextSmart(m_adb, m_session, m_serial, text,
+                                 [this, input](bool ok, const QString &msg) {
+                                     if (!ok) {
+                                         notify(QStringLiteral("文字上屏失败"),
+                                                msg.isEmpty() ? QStringLiteral("请稍后重试") : msg, true);
+                                         return;
+                                     }
+                                     input->clear();
+                                     if (!msg.isEmpty())
+                                         notify(msg);
+                                 });
+    };
+    connect(send, &QAbstractButton::clicked, this, sendFsText);
+    connect(input, &QLineEdit::returnPressed, this, sendFsText);
     bv->addWidget(send);
 
     auto *footRow = new QHBoxLayout;
@@ -1926,8 +1961,14 @@ void MainWindow::updateHotkeys()
             const QString text = QApplication::clipboard()->text();
             if (text.isEmpty() || !m_session->isStreaming())
                 return;
-            m_session->sendClipboard(text, true);
-            notify(QStringLiteral("已把电脑剪贴板发送到手机"));
+            // 与旧版一致：ASCII 走文本注入，中文走输入法插件广播，失败再退回剪贴板粘贴
+            ImeHelper::sendTextSmart(m_adb, m_session, m_serial, text,
+                                     [this](bool ok, const QString &msg) {
+                                         if (!ok)
+                                             notify(QStringLiteral("粘贴到手机失败"), msg, true);
+                                         else
+                                             notify(msg.isEmpty() ? QStringLiteral("已把电脑剪贴板发送到手机") : msg);
+                                     });
         });
         auto *getClip = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+V")), this);
         connect(getClip, &QShortcut::activated, this, [this]() {

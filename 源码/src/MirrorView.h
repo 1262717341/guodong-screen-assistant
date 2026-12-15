@@ -43,6 +43,8 @@ public:
 signals:
     void firstFrameArrived();
     void debugTouch(const QString &text);
+    // 画面上的键盘输入：普通字符与输入法提交的中文都走这里，由主窗口按旧版 5.0 的规则上屏
+    void textInputRequested(const QString &text);
 
 protected:
     void initializeGL() override;
@@ -55,6 +57,8 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
+    void inputMethodEvent(QInputMethodEvent *event) override;
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
     void leaveEvent(QEvent *event) override;
 
 private:

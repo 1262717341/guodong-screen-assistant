@@ -384,7 +384,9 @@ void ControlPanel::runShell(const QString &cmd, const QString &logText, bool str
     });
 }
 
-// 输入即上屏：与上次已发送的内容比出新增/删除的部分，分别发字符和退格
+// 输入即上屏：与上次已发送的内容比出新增/删除的部分，删除发退格，
+// 新增走 ImeHelper::sendTextSmart——ASCII 走 scrcpy 注键，中文/emoji 走输入法插件广播
+// （旧版 5.0 的同一套规则，直接 TYPE_INJECT_TEXT 送中文在手机上是打不出来的）。
 void ControlPanel::onInputEdited(const QString &text)
 {
     if (!m_session->isStreaming())
@@ -403,8 +405,14 @@ void ControlPanel::onInputEdited(const QString &text)
         m_session->sendKey(0, KEY_DEL);
         m_session->sendKey(1, KEY_DEL);
     }
-    if (!added.isEmpty())
-        m_session->sendText(added);
+    if (!added.isEmpty()) {
+        ImeHelper::sendTextSmart(m_adb, m_session, m_serial, added,
+                                 [this](bool ok, const QString &msg) {
+                                     // 纯 ASCII 直接成功时没有文案，不弹提示；中文上屏成功/失败才提示
+                                     if (!msg.isEmpty())
+                                         emit message(msg, !ok);
+                                 });
+    }
     m_lastSent = text;
 }
 
@@ -417,9 +425,19 @@ void ControlPanel::sendTextNow()
         emit message(QStringLiteral("请先开始投屏"), true);
         return;
     }
-    m_session->sendClipboard(text, true);
     m_lastSent = text;
-    emit message(QStringLiteral("已发送文本：%1").arg(text.left(30)), false);
+    ImeHelper::sendTextSmart(m_adb, m_session, m_serial, text,
+                             [this, text](bool ok, const QString &msg) {
+                                 if (!ok) {
+                                     emit message(msg.isEmpty() ? QStringLiteral("文字上屏失败") : msg, true);
+                                     return;
+                                 }
+                                 emit message(msg.isEmpty()
+                                                  ? QStringLiteral("已发送文本：%1").arg(text.left(30))
+                                                  : msg,
+                                              false);
+                             },
+                             /*allowClipboardFallback=*/false);
 }
 
 void ControlPanel::installImeNow()

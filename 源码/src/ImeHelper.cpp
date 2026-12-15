@@ -1,10 +1,15 @@
 #include "ImeHelper.h"
 
 #include "AdbManager.h"
+#include "ScrcpySession.h"
 #include "Settings.h"
 
+#include <QDateTime>
 #include <QFile>
+#include <QHash>
+#include <QPointer>
 #include <QProcess>
+#include <QQueue>
 
 namespace ImeHelper {
 
@@ -21,7 +26,43 @@ QString pendingFor(const QString &serial)
     return pending.mid(bar + 1);
 }
 
+bool hasNonAscii(const QString &text)
+{
+    for (const QChar ch : text) {
+        if (ch.unicode() > 0x7f)
+            return true;
+    }
+    return false;
+}
+
 namespace {
+
+// 刚确认过「手机当前就是插件输入法」的序列号：逐字上屏时少一次 adb 往返。
+// 只信很短的一段时间；用户中途在手机上手工切走输入法，过期后重新确认。
+QHash<QString, qint64> &imeReadyStamp()
+{
+    static QHash<QString, qint64> stamps;
+    return stamps;
+}
+
+void markImeReady(const QString &serial)
+{
+    if (!serial.isEmpty())
+        imeReadyStamp().insert(serial, QDateTime::currentMSecsSinceEpoch());
+}
+
+void clearImeReady(const QString &serial)
+{
+    imeReadyStamp().remove(serial);
+}
+
+bool imeRecentlyReady(const QString &serial)
+{
+    const auto it = imeReadyStamp().constFind(serial);
+    if (it == imeReadyStamp().constEnd())
+        return false;
+    return QDateTime::currentMSecsSinceEpoch() - it.value() < 10000;
+}
 
 void rememberCurrent(AdbManager *adb, const QString &serial, std::function<void()> next)
 {
@@ -48,8 +89,10 @@ void switchTo(AdbManager *adb, const QString &serial,
                [adb, serial, cb](bool, const QByteArray &, const QByteArray &) {
                    adb->shell(serial,
                               QStringLiteral("ime set %1").arg(QString::fromLatin1(kImeId)),
-                              [cb](bool ok, const QByteArray &out, const QByteArray &err) {
+                              [cb, serial](bool ok, const QByteArray &out, const QByteArray &err) {
                                   const QString text = QString::fromUtf8(ok ? out : err).trimmed();
+                                  if (ok)
+                                      markImeReady(serial);
                                   if (cb)
                                       cb(ok, ok ? QStringLiteral("已切换到中文输入插件")
                                                 : QStringLiteral("切换失败：%1").arg(text.left(120)));
@@ -59,7 +102,178 @@ void switchTo(AdbManager *adb, const QString &serial,
                15000);
 }
 
+// ---------- 文字上屏队列（与旧版 v5.0 的 sendTextSmart 同一套规则） ----------
+
+struct TextJob {
+    QPointer<AdbManager> adb;
+    QPointer<ScrcpySession> session;
+    QString serial;
+    QString text;
+    std::function<void(bool, const QString &)> cb;
+    bool clipboardFallback = true;
+};
+
+QQueue<TextJob> &textQueue()
+{
+    static QQueue<TextJob> q;
+    return q;
+}
+
+bool &textBusy()
+{
+    static bool busy = false;
+    return busy;
+}
+
+void pumpTextQueue();
+
+void completeTextJob(const TextJob &job, bool ok, const QString &message)
+{
+    if (job.cb)
+        job.cb(ok, message);
+    textBusy() = false;
+    pumpTextQueue();
+}
+
+void fallbackOrFail(const TextJob &job, const QString &reason)
+{
+    if (job.clipboardFallback && job.session && job.session->isStreaming()) {
+        job.session->sendClipboard(job.text, true);
+        completeTextJob(job, true, QStringLiteral("中文已尝试走剪贴板"));
+        return;
+    }
+    const QString why = reason.trimmed().isEmpty() ? QStringLiteral("未知错误") : reason.trimmed();
+    completeTextJob(job, false, QStringLiteral("中文上屏失败：%1").arg(why.left(100)));
+}
+
+// 插件收到 ADB_INPUT_B64 后用 InputConnection.commitText 整段写到手机输入框
+void broadcastTextJob(const TextJob &job)
+{
+    if (!job.adb) {
+        fallbackOrFail(job, QStringLiteral("adb 已关闭"));
+        return;
+    }
+    const QString b64 = QString::fromLatin1(job.text.toUtf8().toBase64());
+    job.adb->shell(job.serial,
+                   QStringLiteral("am broadcast -a ADB_INPUT_B64 --es msg %1").arg(b64),
+                   [job](bool ok, const QByteArray &out, const QByteArray &err) {
+                       const QString all = QString::fromUtf8(out + '\n' + err).trimmed();
+                       if (ok && !all.contains(QStringLiteral("Error"), Qt::CaseInsensitive)) {
+                           completeTextJob(job, true, QStringLiteral("已上屏"));
+                           return;
+                       }
+                       // 广播失败很可能是输入法被切走了：清掉「已就绪」缓存，下次重新确认
+                       clearImeReady(job.serial);
+                       fallbackOrFail(job, all);
+                   },
+                   15000);
+}
+
+void ensureImeThenBroadcast(const TextJob &job)
+{
+    AdbManager *adb = job.adb;
+    if (!adb || job.serial.isEmpty()) {
+        fallbackOrFail(job, QStringLiteral("请先连接设备"));
+        return;
+    }
+    // ① 已经确认手机当前停在插件输入法：直接广播
+    if (imeRecentlyReady(job.serial)) {
+        broadcastTextJob(job);
+        return;
+    }
+    const QString serial = job.serial;
+    adb->shell(serial, QStringLiteral("settings get secure default_input_method"),
+               [job](bool ok, const QByteArray &out, const QByteArray &) {
+                   QString cur = QString::fromUtf8(out).trimmed();
+                   if (cur.startsWith(QLatin1Char('"')))
+                       cur = cur.mid(1);
+                   if (cur.endsWith(QLatin1Char('"')))
+                       cur.chop(1);
+                   if (ok && cur == QString::fromLatin1(kImeId)) {
+                       markImeReady(job.serial);
+                       broadcastTextJob(job);
+                       return;
+                   }
+                   AdbManager *adb = job.adb;
+                   if (!adb) {
+                       fallbackOrFail(job, QStringLiteral("adb 已关闭"));
+                       return;
+                   }
+                   // ② 插件装了没有：没装走安装流程，装了就直接启用并切过去
+                   adb->shell(job.serial,
+                              QStringLiteral("pm list packages com.scrcpy.imeassistant"),
+                              [job](bool ok2, const QByteArray &out2, const QByteArray &) {
+                                  if (!ok2 || !QString::fromUtf8(out2).contains(
+                                                   QStringLiteral("package:com.scrcpy.imeassistant"))) {
+                                      install(job.adb, job.serial,
+                                              [job](bool ok3, const QString &text3) {
+                                                  if (ok3)
+                                                      broadcastTextJob(job);
+                                                  else
+                                                      fallbackOrFail(job, text3);
+                                              });
+                                      return;
+                                  }
+                                  rememberCurrent(job.adb, job.serial, [job]() {
+                                      switchTo(job.adb, job.serial,
+                                               [job](bool ok3, const QString &text3) {
+                                                   if (ok3)
+                                                       broadcastTextJob(job);
+                                                   else
+                                                       fallbackOrFail(job, text3);
+                                               });
+                                  });
+                              },
+                              15000);
+               },
+               15000);
+}
+
+void pumpTextQueue()
+{
+    if (textBusy())
+        return;
+    while (!textQueue().isEmpty()) {
+        TextJob job = textQueue().dequeue();
+        if (job.text.isEmpty())
+            continue;
+        // 纯 ASCII / 数字 / 符号：scrcpy 文本注入，不碰输入法、不破坏手机侧按键
+        if (!hasNonAscii(job.text)) {
+            if (job.session && job.session->isStreaming())
+                job.session->sendText(job.text);
+            if (job.cb)
+                job.cb(true, QString());
+            continue;
+        }
+        textBusy() = true;
+        ensureImeThenBroadcast(job);
+        return;
+    }
+    textBusy() = false;
+}
+
 } // namespace
+
+void sendTextSmart(AdbManager *adb, ScrcpySession *session, const QString &serial,
+                   const QString &text,
+                   std::function<void(bool, const QString &)> cb,
+                   bool allowClipboardFallback)
+{
+    if (text.isEmpty()) {
+        if (cb)
+            cb(true, QString());
+        return;
+    }
+    TextJob job;
+    job.adb = adb;
+    job.session = session;
+    job.serial = serial;
+    job.text = text;
+    job.cb = std::move(cb);
+    job.clipboardFallback = allowClipboardFallback;
+    textQueue().enqueue(job);
+    pumpTextQueue();
+}
 
 void install(AdbManager *adb, const QString &serial,
              std::function<void(bool, const QString &)> cb)
@@ -119,9 +333,11 @@ void restore(AdbManager *adb, const QString &serial,
     const QString target = pendingFor(serial);
     const QString cmd = target.isEmpty() ? QStringLiteral("ime reset")
                                          : QStringLiteral("ime set %1").arg(target);
-    adb->shell(serial, cmd, [cb](bool ok, const QByteArray &, const QByteArray &err) {
-        if (ok)
+    adb->shell(serial, cmd, [cb, serial](bool ok, const QByteArray &, const QByteArray &err) {
+        if (ok) {
             Settings::clearPendingIme();
+            clearImeReady(serial);
+        }
         if (cb)
             cb(ok, ok ? QStringLiteral("已恢复手机原输入法")
                       : QStringLiteral("恢复输入法失败：%1")
@@ -143,10 +359,11 @@ bool restoreBlocking(const QString &serial)
                                  : QStringLiteral("ime set %1").arg(target)});
     const bool done = proc.waitForFinished(3000);
     const bool ok = done && proc.exitCode() == 0;
-    if (ok)
+    if (ok) {
         Settings::clearPendingIme();
+        clearImeReady(serial);
+    }
     return ok;
 }
 
 } // namespace ImeHelper
-

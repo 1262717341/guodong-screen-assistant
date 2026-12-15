@@ -4,6 +4,7 @@
 
 #include "ScrcpySession.h"
 
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QOpenGLContext>
@@ -114,6 +115,8 @@ MirrorView::MirrorView(QWidget *parent)
     : QOpenGLWidget(parent)
 {
     setFocusPolicy(Qt::StrongFocus);
+    // 让画面控件接收电脑输入法的组合/提交事件（旧版 5.0 在画布上放了个隐藏输入槽做同一件事）
+    setAttribute(Qt::WA_InputMethodEnabled, true);
     setMouseTracking(true);
     setMinimumSize(40, 40);   // 窗口可以缩得很窄，别拿这个尺寸当地板
     // 缓冲区/VAO 一律在 initializeGL 里（有上下文时）创建：
@@ -600,13 +603,35 @@ void MirrorView::keyPressEvent(QKeyEvent *event)
 
     const QString text = event->text();
     if (!text.isEmpty() && text.at(0).isPrint()) {
-        m_session->sendText(text);     // 普通字符（含中文、大写字母）走文本注入
+        // 普通字符（含中文）交给主窗口：ASCII 走 scrcpy 文本注入，含中文/emoji 走输入法插件广播。
+        // 直接 TYPE_INJECT_TEXT 送中文，scrcpy server 的 KeyCharacterMap 映射不出来，手机上没有反应。
+        emit textInputRequested(text);
         return;
     }
 
     const int code = androidKeyCode(event->key());
     if (code)
         sendKey(event, 0);
+}
+
+// 电脑输入法组合结束提交的文字（中文、emoji 等）也从这里上屏
+void MirrorView::inputMethodEvent(QInputMethodEvent *event)
+{
+    if (!m_session || m_srcSize.isEmpty()) {
+        QOpenGLWidget::inputMethodEvent(event);
+        return;
+    }
+    const QString commit = event->commitString();
+    if (!commit.isEmpty())
+        emit textInputRequested(commit);
+    event->accept();
+}
+
+QVariant MirrorView::inputMethodQuery(Qt::InputMethodQuery query) const
+{
+    if (query == Qt::ImEnabled)
+        return true;
+    return QOpenGLWidget::inputMethodQuery(query);
 }
 
 void MirrorView::keyReleaseEvent(QKeyEvent *event)
