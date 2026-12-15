@@ -1,0 +1,15 @@
+# 构建产物
+源码/build/
+源码/Makefile
+源码/.qmake.stash
+*.user
+*.pro.user*
+*.log
+*.tmp
+
+# 本地发布包（历史版本见 GitHub Releases）
+发布/
+.workbuddy/
+
+# 手机插件为独立仓库 guodong-ime-assistant
+ime-app/

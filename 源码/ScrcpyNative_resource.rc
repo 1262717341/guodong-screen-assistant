@@ -1,0 +1,56 @@
+// Windows 资源：exe 图标 + 文件属性里的版本信息。
+// 注意：v7.pro 必须写 RC_FILE = ScrcpyNative_resource.rc 才会被编译（7.4.0 及之前漏了这一行，
+// 所以 exe 属性里版本一直是空的）。图标用相对路径，nmake 在工程根目录下执行。
+// 版本号改版时同步改这里的 4 处数字（rc 不认 C++ 宏）。
+#include <windows.h>
+#pragma code_page(65001)
+
+IDI_ICON1 ICON "assets/app.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 5,2,3,0
+ PRODUCTVERSION 5,2,3,0
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS VS_FF_DEBUG
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // 0804 = 简体中文，04b0 = Unicode (1200)
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "\0"
+            VALUE "FileDescription", "果冻投屏助手（原生版）\0"
+            VALUE "FileVersion", "5.2.3.0\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026\0"
+            VALUE "OriginalFilename", "ScrcpyNative.exe\0"
+            VALUE "ProductName", "果冻投屏助手\0"
+            VALUE "ProductVersion", "5.2.3.0\0"
+            VALUE "InternalName", "ScrcpyNative\0"
+            VALUE "Comments", "内置 adb + scrcpy-server，无需浏览器\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
+
+
+
+
+
+
+
+
+
+
+
+
+

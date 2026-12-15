@@ -1,0 +1,11 @@
+<RCC>
+    <qresource prefix="/style">
+        <file alias="app.qss">style/app.qss</file>
+    </qresource>
+    <qresource prefix="/icons">
+        <file alias="app.ico">assets/app.ico</file>
+    </qresource>
+    <qresource prefix="/translations">
+        <file alias="qtbase_zh_CN.qm">assets/translations/qtbase_zh_CN.qm</file>
+    </qresource>
+</RCC>

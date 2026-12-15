@@ -1,0 +1,1086 @@
+/*  token 由 Theme::apply 在运行时替换（@@XXX@@）  */
+
+* {
+}
+
+QWidget {
+    color: @@TEXT@@;
+    font-size: 14px;
+}
+
+QWidget#Root {
+    background: @@BG@@;
+}
+
+QToolTip {
+    background: @@PANEL2@@;
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 6px;
+    padding: 5px 7px;
+}
+
+/* ---------- 工具轨 ---------- */
+QFrame#Rail {
+    background: @@PANEL@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 13px;
+}
+
+QLabel#RailVer {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+
+QLabel#RailDot {
+    background: rgba(255, 255, 255, 40);
+    border-radius: 2px;
+}
+
+QLabel#RailDotOn {
+    background: @@ACCENT@@;
+    border-radius: 2px;
+}
+
+QLabel#RailStateText {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+
+QLabel#RailStateUsb {
+    color: @@ACCENT@@;
+    font-size: 11px;
+}
+
+QLabel#RailStateWifi {
+    color: @@ACCENT@@;
+    font-size: 11px;
+}
+
+QLabel#RailDotUsb {
+    background: @@ACCENT@@;
+    border-radius: 2px;
+}
+
+QLabel#RailDotWifi {
+    background: @@ACCENT@@;
+    border-radius: 2px;
+}
+
+QFrame#RailRule {
+    background: @@BORDER@@;
+}
+
+/* ---------- 悬浮抽屉 ---------- */
+QFrame#Drawer {
+    background: @@PANEL@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 13px;
+}
+
+QWidget#DrawerHead {
+    background: transparent;
+    border-bottom: 1px solid @@BORDER@@;
+}
+
+QLabel#DrawerIndex {
+    color: @@ACCENT@@;
+    border: 1px solid @@ACCENT_SOFT@@;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QLabel#DrawerTitle {
+    font-size: 17px;
+    font-weight: 600;
+    color: @@TEXT@@;
+}
+
+QScrollArea#DrawerScroll, QScrollArea#DrawerScroll > QWidget > QWidget {
+    background: transparent;
+    border: none;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical {
+    background: rgba(255, 255, 255, 34);
+    border-radius: 4px;
+    min-height: 28px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: rgba(255, 255, 255, 60);
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: none;
+}
+
+/* ---------- 文字层级 ---------- */
+QLabel#Kicker {
+    color: @@MUTED@@;
+    font-size: 12px;
+}
+
+QLabel#KickerNote {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+
+QLabel#FieldLabel {
+    color: @@MUTED@@;
+    font-size: 12px;
+}
+
+QLabel#Hint {
+    color: @@MUTED@@;
+    font-size: 12px;
+}
+
+QLabel#HexLabel {
+    color: @@MUTED@@;
+    font-size: 12px;
+}
+
+QLabel#Muted {
+    color: @@MUTED@@;
+}
+
+QLabel#Version {
+    color: @@MUTED@@;
+    font-size: 12px;
+}
+
+QLabel#HotkeyName {
+    color: @@MUTED@@;
+    font-size: 13px;
+}
+
+QLabel#ImeStatus {
+    color: @@MUTED@@;
+    font-size: 13px;
+}
+
+QLabel#CtrlLabel {
+    color: @@MUTED@@;
+    font-size: 12px;
+}
+
+/* ---------- 连接模式卡片 ---------- */
+QFrame#ModeCard {
+    background: @@PANEL2@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 10px;
+}
+
+QFrame#ModeCard:hover {
+    background: @@HOVER@@;
+}
+
+QFrame#ModeCard[active="true"] {
+    border: 1px solid @@ACCENT@@;
+    background: @@ACCENT_SOFT@@;
+}
+
+QLabel#ModeName {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+QLabel#ModeDesc {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+
+/* ---------- 步骤 ---------- */
+QLabel#StepNo {
+    color: @@ACCENT@@;
+    border: 1px solid @@ACCENT_SOFT@@;
+    border-radius: 9px;
+    font-size: 11px;
+}
+
+QLabel#StepText {
+    color: @@MUTED@@;
+    font-size: 13px;
+}
+
+/* ---------- 按钮 ---------- */
+QToolButton#PrimaryBlock, QPushButton#Primary {
+    background: @@ACCENT@@;
+    color: @@ACCENT_INK@@;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 7px 12px;
+}
+
+QToolButton#PrimaryBlock:hover, QPushButton#Primary:hover {
+    background: @@ACCENT_HOVER@@;
+}
+
+QToolButton#PrimaryBlock:disabled {
+    background: rgba(255, 255, 255, 22);
+    color: @@MUTED@@;
+}
+
+QPushButton#PrimaryLg {
+    background: @@ACCENT@@;
+    color: @@ACCENT_INK@@;
+    border: none;
+    border-radius: 9px;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 9px 22px;
+}
+
+QPushButton#PrimaryLg:hover {
+    background: @@ACCENT_HOVER@@;
+}
+
+QToolButton#GhostBlock {
+    background: @@PANEL2@@;
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 8px;
+    font-size: 14px;
+}
+
+QToolButton#GhostBlock:hover {
+    background: @@HOVER@@;
+}
+
+QPushButton, QToolButton#Mini {
+    background: @@PANEL2@@;
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@; border-radius: 7px;
+    padding: 5px 9px;
+    font-size: 13px;
+}
+
+QPushButton:hover, QToolButton#Mini:hover {
+    background: @@HOVER@@;
+}
+
+QToolButton#Seg {
+    background: @@PANEL2@@;
+    color: @@MUTED@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 0px;
+    padding: 5px 8px;
+    font-size: 13px;
+}
+
+QToolButton#Seg:checked {
+    background: @@ACCENT_SOFT@@;
+    color: @@ACCENT@@;
+    border: 1px solid @@ACCENT_SOFT@@;
+}
+
+QToolButton#Cbtn {
+    background: @@PANEL2@@;
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 8px;
+    font-size: 14px;
+}
+
+QToolButton#Cbtn:hover {
+    background: @@HOVER@@;
+}
+
+QToolButton#Cbtn:pressed {
+    background: @@ACCENT_SOFT@@;
+}
+
+QToolButton#CbtnToggle, QPushButton#CbtnToggle {
+    background: @@PANEL2@@;
+    color: @@MUTED@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 8px;
+    font-size: 12px;
+    padding: 0;
+    min-width: 0;
+}
+
+QToolButton#CbtnToggle:checked, QPushButton#CbtnToggle:checked {
+    background: @@ACCENT_SOFT@@;
+    color: @@ACCENT@@;
+    border: 1px solid @@ACCENT_SOFT@@;
+}
+
+QToolButton#KeyBlock {
+    background: @@LOGBG@@;
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 6px;
+    font-size: 13px;
+    padding: 3px 8px;
+}
+
+QToolButton#KeyBlock:hover {
+    border: 1px solid @@ACCENT_SOFT@@;
+}
+
+QToolButton#Swatch {
+    background: transparent;
+    border: none;
+}
+
+QToolButton#FocusChip {
+    background: @@PANEL2@@;
+    color: @@MUTED@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 14px;
+    padding: 6px 12px;
+    font-size: 12px;
+}
+
+QToolButton#FocusChip:hover {
+    color: @@ACCENT@@;
+    border: 1px solid @@ACCENT_SOFT@@;
+}
+
+QPushButton#SideActionDanger, QToolButton#FsDanger {
+    background: rgba(238, 107, 110, 32);
+    color: @@DANGER@@;
+    border: 1px solid rgba(238, 107, 110, 70);
+    border-radius: 8px;
+    font-size: 14px;
+}
+
+QPushButton#SideActionDanger:hover, QToolButton#FsDanger:hover {
+    background: rgba(238, 107, 110, 60);
+}
+
+/* ---------- 输入控件 ---------- */
+QComboBox, QLineEdit {
+    background: @@LOGBG@@;
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 7px;
+    padding: 5px 8px;
+    font-size: 13px;
+    min-height: 20px;
+}
+
+QComboBox:hover, QLineEdit:hover {
+    border: 1px solid @@BORDER@@;
+}
+
+QComboBox:focus, QLineEdit:focus {
+    border: 1px solid @@ACCENT_SOFT@@;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 16px;
+}
+
+QComboBox QAbstractItemView {
+    background: @@PANEL2@@;
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@;
+    selection-background-color: @@ACCENT_SOFT@@;
+    selection-color: @@ACCENT@@;
+}
+
+QCheckBox {
+    color: @@MUTED@@; font-size: 12px;
+    spacing: 6px;
+}
+
+QCheckBox::indicator {
+    width: 13px;
+    height: 13px;
+    border: 1px solid @@BORDER@@;
+    border-radius: 4px;
+    background: @@LOGBG@@;
+}
+
+QCheckBox::indicator:checked {
+    background: @@ACCENT@@;
+    border: 1px solid @@ACCENT@@;
+}
+
+/* ---------- 统计 / 设备条 ---------- */
+QFrame#Stat {
+    background: @@PANEL2@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 9px;
+}
+
+QLabel#StatTitle {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+
+QLabel#StatValue {
+    color: @@TEXT@@;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QFrame#DevChip {
+    background: @@PANEL2@@;
+    border: 1px solid @@BORDER@@; border-radius: 7px;
+}
+
+QLabel#DevChipName {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+
+QLabel#DevChipValue {
+    color: @@TEXT@@;
+    font-size: 12px;
+}
+
+QPlainTextEdit#LogBox {
+    background: @@LOGBG@@;
+    color: @@LOGTEXT@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 8px;
+    padding: 6px;
+    font-size: 12px;
+}
+
+QListWidget#ScanList {
+    background: @@LOGBG@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 7px;
+    font-size: 13px;
+}
+
+QListWidget#ScanList::item {
+    padding: 4px 8px;
+}
+
+QListWidget#ScanList::item:selected {
+    background: @@ACCENT_SOFT@@;
+    color: @@ACCENT@@;
+}
+
+/* ---------- 表格（应用 / 文件） ---------- */
+QTableWidget {
+    background: transparent;
+    border: none;
+    gridline-color: transparent;
+    selection-background-color: @@ACCENT_SOFT@@;
+    selection-color: @@TEXT@@;
+    font-size: 13px;
+}
+
+QTableWidget::item {
+    border-bottom: 1px solid @@BORDER@@;
+    padding: 3px 6px;
+}
+
+QHeaderView::section {
+    background: transparent;
+    color: @@MUTED@@;
+    border: none;
+    border-bottom: 1px solid @@BORDER@@;
+    font-size: 11px;
+    padding: 4px 6px;
+}
+
+QWidget#BatchBar {
+    background: @@PANEL2@@;
+    border-top: 1px solid @@BORDER@@;
+    border-bottom: 1px solid @@BORDER@@;
+}
+
+/* ---------- 文件管理：面包屑地址栏 + 大图标平铺 ---------- */
+QFrame#CrumbBar {
+    background: @@LOGBG@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 7px;
+}
+QLabel#CrumbRoot {
+    color: @@MUTED@@;
+    font-size: 12px;
+    padding: 2px 4px;
+}
+QToolButton#Crumb {
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    color: @@TEXT@@;
+    font-size: 12px;
+    padding: 2px 6px;
+}
+QToolButton#Crumb:hover {
+    background: @@HOVER@@;
+    color: @@ACCENT@@;
+}
+QLabel#CrumbSep {
+    color: @@MUTED@@;
+    font-size: 13px;
+    padding: 0 1px;
+}
+QListWidget#FileGrid {
+    background: transparent;
+    border: none;
+    outline: none;
+    font-size: 12px;
+}
+QListWidget#FileGrid::item {
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 6px 4px;
+    color: @@TEXT@@;
+}
+QListWidget#FileGrid::item:hover {
+    background: @@HOVER@@;
+    border-color: @@BORDER@@;
+}
+QListWidget#FileGrid::item:selected {
+    background: @@ACCENT_SOFT@@;
+    border-color: @@ACCENT@@;
+    color: @@TEXT@@;
+}
+
+/* ---------- 应用管理：右侧常驻属性面板 ---------- */
+QFrame#AppDetail {
+    background: @@PANEL2@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 10px;
+}
+QLabel#DtName {
+    color: @@TEXT@@;
+    font-size: 15px;
+    font-weight: 600;
+}
+QLabel#DtPkg {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+QLabel#DtKey {
+    color: @@MUTED@@;
+    font-size: 12px;
+}
+QLabel#DtVal {
+    color: @@TEXT@@;
+    font-size: 12px;
+}
+QFrame#DtLine {
+    background: @@BORDER@@;
+    border: none;
+}
+QPushButton#DtBtn {
+    background: @@PANEL@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 7px;
+    color: @@TEXT@@;
+    font-size: 12px;
+    padding: 4px 6px;
+}
+QPushButton#DtBtn:hover {
+    background: @@HOVER@@;
+    border-color: @@ACCENT@@;
+    color: @@ACCENT@@;
+}
+QPushButton#DtBtn:disabled {
+    color: @@MUTED@@;
+    border-color: @@BORDER@@;
+}
+
+/* ---------- 右键菜单 ---------- */
+QMenu {
+    background: @@PANEL2@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 8px;
+    padding: 5px 4px;
+    color: @@TEXT@@;
+    font-size: 12px;
+}
+QMenu::item {
+    background: transparent;
+    border-radius: 5px;
+    padding: 6px 22px 6px 12px;
+}
+QMenu::item:selected {
+    background: @@ACCENT_SOFT@@;
+    color: @@ACCENT@@;
+}
+QMenu::item:disabled {
+    color: @@MUTED@@;
+}
+QMenu::separator {
+    height: 1px;
+    background: @@BORDER@@;
+    margin: 4px 8px;
+}
+
+/* ---------- 属性浮层（点击别处自动关闭） ---------- */
+QFrame#DetailPopup {
+    background: @@PANEL2@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 10px;
+}
+QLabel#DtPopupTitle {
+    color: @@TEXT@@;
+    font-size: 13px;
+    font-weight: 600;
+}
+QToolButton#DtPopupClose {
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    color: @@MUTED@@;
+    font-size: 15px;
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
+}
+QToolButton#DtPopupClose:hover {
+    background: @@HOVER@@;
+    color: @@TEXT@@;
+}
+QLabel#DtPopupBody {
+    color: @@TEXT@@;
+    font-size: 12px;
+    line-height: 150%;
+}
+
+/* ---------- 文件/应用管理底部操作提示 ---------- */
+QLabel#HintBar {
+    color: @@MUTED@@;
+    font-size: 11px;
+    padding: 2px 2px 0 2px;
+}
+
+/* ---------- 卡片式弹窗（确认 / 输入 / 提示，外观同属性浮层） ---------- */
+QPushButton#UiBtnOk {
+    background: @@ACCENT@@;
+    color: @@ACCENT_INK@@;
+    border: none;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 16px;
+    min-height: 26px;
+}
+QPushButton#UiBtnOk:hover {
+    background: @@ACCENT_HOVER@@;
+}
+QPushButton#UiBtnGhost {
+    background: transparent;
+    border: 1px solid @@BORDER@@;
+    border-radius: 7px;
+    color: @@TEXT@@;
+    font-size: 12px;
+    padding: 5px 16px;
+    min-height: 26px;
+}
+QPushButton#UiBtnGhost:hover {
+    background: @@HOVER@@;
+    border-color: @@ACCENT@@;
+    color: @@ACCENT@@;
+}
+QLineEdit#UiEdit {
+    background: @@PANEL@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 7px;
+    color: @@TEXT@@;
+    font-size: 12px;
+    padding: 6px 8px;
+    selection-background-color: @@ACCENT@@;
+    selection-color: @@ACCENT_INK@@;
+}
+QLineEdit#UiEdit:focus {
+    border-color: @@ACCENT@@;
+}
+
+/* ---------- 底部读数条 ---------- */
+QFrame#HudDock {
+    /* 只是浮在画面上的一行读数：不要框、不要底色，文字自己带投影保证可读 */
+    background: transparent;
+    border: none;
+}
+
+QLabel#HudLive {
+    color: rgba(206, 212, 220, 225);
+    font-size: 11px;
+}
+
+QLabel#HudLiveOn {
+    color: @@ACCENT@@;
+    font-size: 11px;
+}
+
+QLabel#HudInfo {
+    color: rgba(232, 236, 241, 210);
+    font-size: 11px;
+}
+
+/* ---------- 舞台待机 / 断线 ---------- */
+QFrame#PhFrame {
+    background: transparent;
+    border: 1px solid @@ACCENT_SOFT@@;
+    border-radius: 16px;
+}
+
+QLabel#PhKicker {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+
+/* 断线态沿用同一套占位排版，只把 kicker 点成危险色 */
+QLabel#PhKicker[err="true"] {
+    color: @@DANGER@@;
+}
+
+QLabel#PhTitle {
+    color: @@TEXT@@;
+    font-size: 26px;
+    font-weight: 600;
+}
+
+QLabel#PhSub {
+    color: @@MUTED@@;
+    font-size: 13px;
+}
+
+QLabel#PhHint {
+    color: @@MUTED@@;
+    font-size: 12px;
+}
+
+/* ---------- 全屏浮动条 ---------- */
+QFrame#FsDock {
+    background: rgba(16, 18, 22, 235);
+    border: 1px solid @@BORDER@@; border-radius: 12px;
+}
+
+QLabel#FsTitle {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+
+QToolButton#FsClose {
+    background: transparent;
+    color: @@MUTED@@;
+    border: none;
+    font-size: 15px;
+    padding: 0px 4px;
+}
+
+QToolButton#FsClose:hover {
+    color: @@TEXT@@;
+}
+
+QToolButton#FsKey {
+    background: rgba(255, 255, 255, 16);
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 6px;
+    font-size: 12px;
+    padding: 3px 2px;
+}
+
+QToolButton#FsKey:hover {
+    background: @@ACCENT_SOFT@@;
+    color: @@ACCENT@@;
+}
+
+QToolButton#FsPrimary {
+    background: @@ACCENT@@;
+    color: @@ACCENT_INK@@;
+    border: none;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+/* ---------- 提示 ---------- */
+QFrame#Toast {
+    background: @@PANEL2@@;
+    border-radius: 9px;
+}
+
+QFrame#ToastErr {
+    background: @@PANEL2@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 9px;
+}
+
+QLabel#ToastTitle {
+    color: @@TEXT@@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QLabel#ToastDesc {
+    color: @@MUTED@@;
+    font-size: 11px;
+}
+
+/* ---------- 指南 ---------- */
+QFrame#GuideMask {
+    background: rgba(3, 5, 7, 200);
+}
+
+QFrame#GuideModal {
+    background: @@PANEL@@;
+    border: 1px solid @@BORDER@@; border-radius: 13px;
+}
+
+QTextBrowser#GuideBody {
+    background: transparent;
+    border: none;
+    color: @@TEXT@@;
+    font-size: 14px;
+    padding: 6px 14px 14px 14px;
+}
+
+/* ---------- 状态小胶囊 ---------- */
+QLabel#Pill {
+    background: @@ACCENT_SOFT@@;
+    color: @@ACCENT@@;
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-size: 11px;
+}
+
+QLabel#PillErr {
+    background: rgba(238, 107, 110, 28);
+    color: @@DANGER@@;
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-size: 11px;
+}
+
+QFrame#DashedSep {
+    background: @@BORDER@@;
+}
+
+/* 面板底部常驻的「开始投屏」条：和滚动内容之间用一条细线分开 */
+QFrame#ConnectFooter, QFrame#ControlFooter {
+    background: @@PANEL@@;
+    border-top: 1px solid @@BORDER@@;
+}
+
+QFrame#Panel2, QFrame#Card {
+    background: @@PANEL2@@;
+    border: 1px solid @@BORDER@@; border-radius: 10px;
+}
+
+QLabel#CardTitle {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QLabel#PageTitle {
+    font-size: 20px;
+    font-weight: 600;
+}
+
+
+
+
+/* 抽屉内按钮更紧凑（300px 宽的抽屉放得下） */
+QFrame#Drawer QPushButton {
+    font-size: 12px;
+    padding: 4px 6px;
+}
+
+QFrame#Drawer QToolButton#Seg {
+    font-size: 12px;
+    padding: 4px 2px;
+}
+
+QFrame#Drawer QLineEdit, QFrame#Drawer QComboBox {
+    font-size: 12px;
+    padding: 4px 6px;
+}
+
+
+/* ---------- 自绘标题栏 ---------- */
+QWidget#TitleBar {
+    background: @@PANEL2@@;
+    border-bottom: 1px solid @@BORDER@@;
+}
+
+QLabel#TitleBrand {
+    color: @@TEXT@@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QToolButton#WinMin, QToolButton#WinMax {
+    background: transparent;
+    color: @@MUTED@@;
+    border: none;
+    border-radius: 6px;
+    font-size: 14px;
+}
+
+QToolButton#WinMin:hover, QToolButton#WinMax:hover {
+    background: @@HOVER@@;
+    color: @@TEXT@@;
+}
+
+QToolButton#WinClose {
+    background: transparent;
+    color: @@MUTED@@;
+    border: none;
+    border-radius: 6px;
+    font-size: 15px;
+}
+
+QToolButton#WinClose:hover {
+    background: #d94452;
+    color: #ffffff;
+}
+
+
+/* ---------- 无标题栏：浮在画面右上角的窗口按钮（半透明渐变） ---------- */
+QWidget#DragStrip {
+    background: transparent;
+}
+
+QWidget#WinBar {
+    background: transparent;
+}
+
+/* 无边框窗口的轮廓：1px 描边，不占高度，让窗口跟桌面之间有清晰边界 */
+QFrame#WinEdge {
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+/* 参数区下方原来那块空白，现在放档位摘要 / 实时读数 */
+QFrame#ConnSummary {
+    background: transparent;
+    border: none;
+}
+
+QLabel#ConnSummaryMain {
+    color: @@TEXT@@;
+    font-size: 12px;
+    letter-spacing: 0.2px;
+}
+
+QLabel#ConnSummarySub {
+    color: @@MUTED@@;
+    font-size: 12px;
+}
+
+QToolButton#WinMin, QToolButton#WinMax, QToolButton#WinClose {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                stop:0 rgba(26, 30, 38, 122), stop:1 rgba(26, 30, 38, 42));
+    color: rgba(232, 238, 246, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 7px;
+    font-size: 13px;
+}
+
+QToolButton#WinMin:hover, QToolButton#WinMax:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                stop:0 rgba(64, 72, 86, 210), stop:1 rgba(44, 50, 60, 150));
+    color: #ffffff;
+}
+
+QToolButton#WinClose:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                stop:0 rgba(217, 68, 82, 235), stop:1 rgba(178, 44, 56, 200));
+    color: #ffffff;
+}
+
+/* ---------- 控制页按钮：QPushButton 版，图标+文字整体居中 ---------- */
+QPushButton#Cbtn {
+    background: @@PANEL2@@;
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 8px;
+    font-size: 12px;
+    padding: 0;
+    min-width: 0;
+    text-align: center;
+}
+
+QPushButton#Cbtn:hover {
+    background: @@HOVER@@;
+}
+
+QPushButton#Cbtn:pressed {
+    background: @@ACCENT_SOFT@@;
+}
+
+/* ---------- 全屏浮条：QPushButton 版按键（图标+文字居中） ---------- */
+QPushButton#FsKey {
+    background: rgba(255, 255, 255, 16);
+    color: @@TEXT@@;
+    border: 1px solid @@BORDER@@;
+    border-radius: 6px;
+    font-size: 11px;
+    padding: 2px 1px;
+    text-align: center;
+}
+
+QPushButton#FsKey:hover {
+    background: @@ACCENT_SOFT@@;
+    color: @@ACCENT@@;
+}
+
+QPushButton#FsPrimary {
+    background: @@ACCENT@@;
+    color: @@ACCENT_INK@@;
+    border: none;
+    border-radius: 6px;
+    font-size: 12px;
+}
+
+QPushButton#FsDanger {
+    background: rgba(217, 68, 82, 0.16);
+    color: #ef7a86;
+    border: 1px solid rgba(217, 68, 82, 0.35);
+    border-radius: 6px;
+    font-size: 12px;
+}
+
+/* ---------- 抽屉标题栏小工具（排序 / 视图） ---------- */
+QComboBox#MiniCombo {
+    min-width: 62px;
+    max-width: 74px;
+    padding: 1px 6px;
+    font-size: 12px;
+    color: #cfd6e2;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 6px;
+}
+QComboBox#MiniCombo::drop-down { width: 14px; border: none; }
+QComboBox#MiniCombo QAbstractItemView {
+    font-size: 12px;
+    color: #dfe6f2;
+    background: #1b2027;
+    border: 1px solid rgba(255,255,255,0.14);
+}
+QToolButton#MiniTool {
+    min-width: 30px;
+    padding: 1px 6px;
+    font-size: 12px;
+    color: #cfd6e2;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 6px;
+}
+QToolButton#MiniTool:hover {
+    color: #ffffff;
+    background: rgba(255,255,255,0.12);
+}
+
+
+

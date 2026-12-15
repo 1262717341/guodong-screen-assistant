@@ -1,0 +1,141 @@
+#include "H264Decoder.h"
+
+#include <QDebug>
+#include <QMutexLocker>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/opt.h>
+#include <libswscale/swscale.h>
+}
+
+H264Decoder::H264Decoder(QObject *parent)
+    : QThread(parent)
+{
+}
+
+H264Decoder::~H264Decoder()
+{
+    stop();
+    wait(3000);
+}
+
+void H264Decoder::push(const QByteArray &accessUnit)
+{
+    if (accessUnit.isEmpty())
+        return;
+    QMutexLocker lock(&m_mutex);
+    if (m_queue.size() > 6)
+        m_queue.dequeue();   // 解码跟不上时丢最旧的一帧
+    m_queue.enqueue(accessUnit);
+    m_wait.wakeOne();
+}
+
+void H264Decoder::flushQueue()
+{
+    QMutexLocker lock(&m_mutex);
+    m_queue.clear();
+}
+
+void H264Decoder::stop()
+{
+    {
+        QMutexLocker lock(&m_mutex);
+        m_stop = true;
+        m_queue.clear();
+    }
+    m_wait.wakeAll();
+}
+
+void H264Decoder::run()
+{
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    if (!codec) {
+        emit decodeError(QStringLiteral("FFmpeg 找不到 H.264 解码器"));
+        return;
+    }
+
+    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    if (!ctx) {
+        emit decodeError(QStringLiteral("分配解码器失败"));
+        return;
+    }
+    ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    ctx->flags2 |= AV_CODEC_FLAG2_FAST;
+    ctx->thread_count = 4;
+    ctx->thread_type = FF_THREAD_SLICE;
+
+    if (avcodec_open2(ctx, codec, nullptr) < 0) {
+        emit decodeError(QStringLiteral("打开 H.264 解码器失败"));
+        avcodec_free_context(&ctx);
+        return;
+    }
+
+    AVFrame *frame = av_frame_alloc();
+    AVPacket *pkt = av_packet_alloc();
+    SwsContext *sws = nullptr;
+    int outW = 0, outH = 0;
+    qint64 lastReport = 0;
+
+    for (;;) {
+        QByteArray data;
+        {
+            QMutexLocker lock(&m_mutex);
+            while (m_queue.isEmpty() && !m_stop)
+                m_wait.wait(&m_mutex);
+            if (m_stop)
+                break;
+            data = m_queue.dequeue();
+        }
+
+        av_packet_unref(pkt);
+        if (av_new_packet(pkt, data.size()) < 0)
+            continue;
+        memcpy(pkt->data, data.constData(), size_t(data.size()));
+
+        if (avcodec_send_packet(ctx, pkt) < 0) {
+            qint64 now = QDateTime::currentMSecsSinceEpoch();
+            if (now - lastReport > 3000) {
+                lastReport = now;
+                emit decodeError(QStringLiteral("H.264 数据异常，已跳过一个数据包"));
+            }
+            continue;
+        }
+
+        while (avcodec_receive_frame(ctx, frame) == 0) {
+            const int w = frame->width;
+            const int h = frame->height;
+            if (w <= 0 || h <= 0)
+                continue;
+
+            if (w != outW || h != outH) {
+                outW = w;
+                outH = h;
+                emit sizeChanged(outW, outH);
+            }
+
+            sws = sws_getCachedContext(sws, w, h, AVPixelFormat(frame->format),
+                                       w, h, AV_PIX_FMT_BGRA,
+                                       SWS_POINT, nullptr, nullptr, nullptr);
+            if (!sws)
+                continue;
+
+            QImage image(w, h, QImage::Format_RGB32);
+            uint8_t *dstData[4] = { image.bits(), nullptr, nullptr, nullptr };
+            int dstLines[4] = { int(image.bytesPerLine()), 0, 0, 0 };
+            sws_scale(sws, frame->data, frame->linesize, 0, h, dstData, dstLines);
+
+            const qint64 ptsMs = frame->best_effort_timestamp == AV_NOPTS_VALUE
+                                     ? QDateTime::currentMSecsSinceEpoch()
+                                     : frame->best_effort_timestamp / 1000;
+            emit frameReady(image, ptsMs);
+        }
+    }
+
+    if (sws)
+        sws_freeContext(sws);
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    avcodec_free_context(&ctx);
+}
