@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "AdbManager.h"
 #include "AppMeta.h"
 #include "Icons.h"
 #include "Settings.h"
@@ -286,6 +287,8 @@ int main(int argc, char *argv[])
     w.show();
     w.handleStartupArgs(QCoreApplication::arguments());
     const int code = app.exec();
+    // 真正退出（含托盘右键「关闭程序」）时把后台 adb server 一起结束，不留残留进程
+    AdbManager::killServerBlocking();
     qInfo("==== 正常退出，代码 %d ====", code);
     return code;
 }

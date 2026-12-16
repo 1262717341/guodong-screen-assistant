@@ -30,6 +30,8 @@ public:
     static QString adbPath();
     static QString assetsDir();
     static QString serverJarPath();
+    // 退出程序时同步结束 adb server（否则 adb.exe 会一直常驻后台）
+    static void killServerBlocking(int timeoutMs = 4000);
 
     void run(const QStringList &args, Callback cb, int timeoutMs = 25000);
     void shell(const QString &serial, const QString &cmd, Callback cb, int timeoutMs = 25000);

@@ -44,6 +44,21 @@ QString AdbManager::serverJarPath()
     return assetsDir() + "/scrcpy-server.jar";
 }
 
+void AdbManager::killServerBlocking(int timeoutMs)
+{
+    const QString adb = adbPath();
+    if (!QFileInfo::exists(adb))
+        return;
+    QProcess p;
+    p.start(adb, {QStringLiteral("kill-server")});
+    if (!p.waitForStarted(1500))
+        return;
+    if (!p.waitForFinished(timeoutMs)) {
+        p.kill();
+        p.waitForFinished(1000);
+    }
+}
+
 void AdbManager::run(const QStringList &args, Callback cb, int timeoutMs)
 {
     const QString adb = adbPath();
