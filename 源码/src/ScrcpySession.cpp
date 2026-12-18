@@ -57,12 +57,14 @@ void put64(QByteArray &b, quint64 v)
 }
 
 // float -> 16bit 定点：scrcpy 协议要求先把滚动量限制在 [-1,1] 再乘 32767
-// （服务端用 i16 / 32767.0f 还原成 float）。以前按 [-16,16] 编码，一格滚轮只发出
-// 0.125，手机侧要么几乎不动、要么停在半截像按着没松。
+// （服务端 Binary.i16FixedPointToFloat(short) * 16 还原成 float，范围是 [-16,16]：
+// 线上值 = 滚动量 / 16 * 32767。官方 scrcpy 一格滚轮对应 vScroll=1.0，即线上约 2047。
+// 若直接把 v 当 [-1,1] 编码，服务端会再 ×16，一格滚轮变成 16.0，抖音等分页视频会一下
+// 跳过 1.5 个视频并停在半截。）
 qint16 fixedI16(float v)
 {
-    v = qBound(-1.0f, v, 1.0f);
-    return qint16(v * 32767.0f);
+    v = qBound(-16.0f, v, 16.0f);
+    return qint16(v / 16.0f * 32767.0f);
 }
 } // namespace
 
