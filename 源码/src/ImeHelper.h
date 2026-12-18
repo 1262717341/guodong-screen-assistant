@@ -11,6 +11,8 @@ class ScrcpySession;
 namespace ImeHelper {
 
 inline constexpr const char *kImeId = "com.scrcpy.imeassistant/.AdbIME";
+// 与 ime-app/app/build.gradle 的 versionName 保持一致；不一致时连接会自动重装一次
+inline constexpr const char *kImeApkVersion = "5.2.2";
 
 // 记录里属于这台机器的原输入法；没有记录返回空
 QString pendingFor(const QString &serial);

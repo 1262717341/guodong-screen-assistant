@@ -126,6 +126,10 @@ private:
     // 对外的累计值另用 m_totalBytes / m_totalFrames，避免状态页读数跟着归零。
     qint64 m_bytesIn = 0;
     qint64 m_ctrlBytes = 0;
+    // 控制事件日志节流：触摸拖动每秒几十条，逐条写进状态页会把 GUI 线程拖慢
+    QElapsedTimer m_ctrlLogTimer;
+    int m_ctrlLogCount = 0;
+    qint64 m_ctrlLogBytes = 0;
     qint64 m_framesIn = 0;
     qint64 m_totalBytes = 0;
     qint64 m_totalFrames = 0;

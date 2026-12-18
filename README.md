@@ -2,8 +2,8 @@
 
 把安卓手机画面接到电脑上的 Windows 原生小工具。最早是浏览器里的网页版（WebUSB 调 adb），现在主线是**纯 C++ / Qt6 原生桌面程序**，不依赖浏览器内核；配套一个手机端输入法插件 **果冻投屏输入助手**。
 
-- 当前主线版本：**v5.2.5（原生版，果冻投屏助手）**
-- 手机插件：**果冻投屏输入助手 v5.2.1**（包名 `com.scrcpy.imeassistant`）
+- 当前主线版本：**v5.2.6（原生版，果冻投屏助手）**
+- 手机插件：**果冻投屏输入助手 v5.2.2**（包名 `com.scrcpy.imeassistant`）
 - 最新下载：见 [Releases](https://github.com/1262717341/guodong-screen-assistant/releases/latest)
 - 插件源码：[guodong-ime-assistant](https://github.com/1262717341/guodong-ime-assistant)
 
@@ -69,6 +69,6 @@ cd F:\果冻投屏助手\源码
 build.bat
 ```
 
-需要 Qt 6.8.3（`F:\Qt\6.8.3\msvc2022_64`）与 MSVC 2022 x64。产物 `build\ScrcpyNative.exe`，日志 `build\logs\`。
+需要 Qt 6.8.3（`D:\Qt\6.8.3\msvc2022_64`）与 MSVC 2022 x64。产物 `build\ScrcpyNative.exe`，日志 `build\logs\`。
 
 手机插件 `ime-app\` 通过 GitHub Actions 构建 APK，构建产物会替换 `assets\ime-assistant.apk` 并内嵌到电脑端程序中。

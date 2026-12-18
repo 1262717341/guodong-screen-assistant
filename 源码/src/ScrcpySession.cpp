@@ -1,6 +1,7 @@
 #include "ScrcpySession.h"
 
 #include "AdbManager.h"
+#include "DeviceGuard.h"
 #include "AudioPlayer.h"
 #include "H264Decoder.h"
 #include "Settings.h"
@@ -55,11 +56,13 @@ void put64(QByteArray &b, quint64 v)
         b.append(char((v >> (i * 8)) & 0xff));
 }
 
-// float -> 16bit 定点（scrcpy 的 i16 浮点编码，范围 [-16,16]）
+// float -> 16bit 定点：scrcpy 协议要求先把滚动量限制在 [-1,1] 再乘 32767
+// （服务端用 i16 / 32767.0f 还原成 float）。以前按 [-16,16] 编码，一格滚轮只发出
+// 0.125，手机侧要么几乎不动、要么停在半截像按着没松。
 qint16 fixedI16(float v)
 {
-    v = qBound(-16.0f, v, 16.0f);
-    return qint16(v / 16.0f * 32767.0f);
+    v = qBound(-1.0f, v, 1.0f);
+    return qint16(v * 32767.0f);
 }
 } // namespace
 
@@ -91,6 +94,9 @@ void ScrcpySession::start(const SessionOptions &options)
     m_totalFrames = 0;
     m_videoW = m_videoH = 0;
     m_ctrlBytes = 0;
+    m_ctrlLogTimer.invalidate();
+    m_ctrlLogCount = 0;
+    m_ctrlLogBytes = 0;
     m_uptime.invalidate();
     const quint64 gen = ++m_gen;
     // 下面每一步都是 adb 异步回调：一旦 stop()/fail() 把状态改走（或又开始了新的一场），
@@ -134,6 +140,9 @@ void ScrcpySession::start(const SessionOptions &options)
     m_decoder->start();
 
     const QString serial = m_opts.serial;
+    // 在 scrcpy-server 启动前记下手机原始息屏时间：stay_awake=true 会把它改到最大值，
+    // 而服务端被强杀时不会自己恢复。已有同一台设备的记录则不覆盖。
+    DeviceGuard::snapshotScreenTimeoutBlocking(serial, m_opts.stayAwake);
     const QString jar = AdbManager::serverJarPath();
     if (!QFileInfo::exists(jar)) {
         fail(QStringLiteral("缺少 assets/scrcpy-server.jar"));
@@ -601,12 +610,22 @@ void ScrcpySession::writeControl(const QByteArray &payload)
     m_control->write(payload);
     m_control->flush();
     m_ctrlBytes += payload.size();
-    emit log(QStringLiteral("[控制] 发送类型 %1，%2 字节（累计 %3，待发 %4，控制口=%5）")
-                 .arg(int(payload.isEmpty() ? -1 : payload.at(0)))
-                 .arg(int(payload.size()))
-                 .arg(m_ctrlBytes)
-                 .arg(m_control->bytesToWrite())
-                 .arg(m_control->localPort()));
+    // 每条控制指令都 appendHtml 会拖慢画面：首条立即记，之后按 1 秒聚合一次并带上条数
+    if (!m_ctrlLogTimer.isValid())
+        m_ctrlLogTimer.start();
+    ++m_ctrlLogCount;
+    m_ctrlLogBytes += payload.size();
+    if (m_ctrlLogCount == 1 || m_ctrlLogTimer.elapsed() >= 1000) {
+        emit log(QStringLiteral("[控制] 发送 %1 条，%2 字节（累计 %3，待发 %4，控制口=%5）")
+                     .arg(m_ctrlLogCount)
+                     .arg(m_ctrlLogBytes)
+                     .arg(m_ctrlBytes)
+                     .arg(m_control->bytesToWrite())
+                     .arg(m_control->localPort()));
+        m_ctrlLogTimer.restart();
+        m_ctrlLogCount = 0;
+        m_ctrlLogBytes = 0;
+    }
 }
 
 void ScrcpySession::sendTouchInternal(int action, quint64 id, int x, int y, float pressure, int buttons)

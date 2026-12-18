@@ -8,8 +8,8 @@
 IDI_ICON1 ICON "assets/app.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 5,2,5,0
- PRODUCTVERSION 5,2,5,0
+ FILEVERSION 5,2,6,0
+ PRODUCTVERSION 5,2,6,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -27,11 +27,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "\0"
             VALUE "FileDescription", "果冻投屏助手（原生版）\0"
-            VALUE "FileVersion", "5.2.5.0\0"
+            VALUE "FileVersion", "5.2.6.0\0"
             VALUE "LegalCopyright", "Copyright (C) 2026\0"
             VALUE "OriginalFilename", "ScrcpyNative.exe\0"
             VALUE "ProductName", "果冻投屏助手\0"
-            VALUE "ProductVersion", "5.2.5.0\0"
+            VALUE "ProductVersion", "5.2.6.0\0"
             VALUE "InternalName", "ScrcpyNative\0"
             VALUE "Comments", "内置 adb + scrcpy-server，无需浏览器\0"
         END

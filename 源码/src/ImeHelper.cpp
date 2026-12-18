@@ -275,6 +275,34 @@ void sendTextSmart(AdbManager *adb, ScrcpySession *session, const QString &seria
     pumpTextQueue();
 }
 
+const QString &kGrantCmd()
+{
+    static const QString cmd = QStringLiteral(
+        "pm grant com.scrcpy.imeassistant android.permission.WRITE_SECURE_SETTINGS; "
+        "cmd appops set com.scrcpy.imeassistant android:write_settings allow; "
+        "pm grant com.scrcpy.imeassistant com.android.permission.GET_INSTALLED_APPS");
+    return cmd;
+}
+
+// 授权 → 记下原输入法 → 切到插件；切换成功才把「已装版本」写成内置 APK 版本
+void grantAndSwitch(AdbManager *adb, const QString &serial,
+                    std::function<void(bool, const QString &)> cb)
+{
+    adb->shell(serial, kGrantCmd(),
+               [adb, serial, cb](bool, const QByteArray &, const QByteArray &) {
+                   rememberCurrent(adb, serial, [adb, serial, cb]() {
+                       switchTo(adb, serial, [cb](bool ok, const QString &text) {
+                           if (ok)
+                               Settings::setInstalledImeVersion(
+                                   QString::fromLatin1(kImeApkVersion));
+                           if (cb)
+                               cb(ok, text);
+                       });
+                   });
+               },
+               15000);
+}
+
 void install(AdbManager *adb, const QString &serial,
              std::function<void(bool, const QString &)> cb)
 {
@@ -283,44 +311,81 @@ void install(AdbManager *adb, const QString &serial,
             cb(false, QStringLiteral("请先连接设备"));
         return;
     }
-    const QString apk = AdbManager::assetsDir() + QStringLiteral("/ime-assistant.apk");
-    if (!QFile::exists(apk)) {
-        if (cb)
-            cb(false, QStringLiteral("缺少 ime-assistant.apk，无法安装中文输入插件"));
-        return;
-    }
-    const QString remote = QStringLiteral("/data/local/tmp/ime-assistant.apk");
-    adb->run({QStringLiteral("-s"), serial, QStringLiteral("push"), apk, remote},
-             [adb, serial, remote, cb](bool ok, const QByteArray &, const QByteArray &err) {
-                 if (!ok) {
-                     if (cb)
-                         cb(false, QStringLiteral("推送失败：%1")
-                                       .arg(QString::fromUtf8(err).trimmed().left(120)));
-                     return;
-                 }
-                 adb->shell(serial, QStringLiteral("pm install -r %1").arg(remote),
-                            [adb, serial, cb](bool ok2, const QByteArray &out2,
-                                              const QByteArray &err2) {
-                                const QString text =
-                                    QString::fromUtf8(ok2 ? out2 : err2).trimmed();
-                                if (!ok2 || !text.contains(QStringLiteral("Success"))) {
+    // 先看插件装没装、是不是内置的最新版：
+    // 已装且版本一致时不再 push + pm install -r（以前每次投屏首帧后都会重装一遍，
+    // 手机端 PackageManager 安装恰好撞上刚开始推流，首几秒最容易掉帧）。
+    adb->shell(serial, QStringLiteral("pm list packages com.scrcpy.imeassistant"),
+               [adb, serial, cb](bool ok, const QByteArray &out, const QByteArray &) {
+                   const bool installed =
+                       ok && QString::fromUtf8(out).contains(
+                                 QStringLiteral("package:com.scrcpy.imeassistant"));
+                   const bool sameVersion =
+                       installed
+                       && Settings::installedImeVersion()
+                              == QString::fromLatin1(kImeApkVersion);
+                   if (sameVersion) {
+                       // 已是最新版本：只需确认当前默认输入法，已经是插件就完全不打扰手机
+                       adb->shell(
+                           serial, QStringLiteral("settings get secure default_input_method"),
+                           [adb, serial, cb](bool ok2, const QByteArray &out2,
+                                             const QByteArray &) {
+                               QString cur = QString::fromUtf8(out2).trimmed();
+                               if (cur.startsWith(QLatin1Char('"')))
+                                   cur = cur.mid(1);
+                               if (cur.endsWith(QLatin1Char('"')))
+                                   cur.chop(1);
+                               if (ok2 && cur == QString::fromLatin1(kImeId)) {
+                                   markImeReady(serial);
+                                   if (cb)
+                                       cb(true, QStringLiteral("中文输入插件已就绪"));
+                                   return;
+                               }
+                               grantAndSwitch(adb, serial, cb);
+                           },
+                           15000);
+                       return;
+                   }
+
+                   const QString apk =
+                       AdbManager::assetsDir() + QStringLiteral("/ime-assistant.apk");
+                   if (!QFile::exists(apk)) {
+                       if (cb)
+                           cb(false, QStringLiteral("缺少 ime-assistant.apk，无法安装中文输入插件"));
+                       return;
+                   }
+                   const QString remote = QStringLiteral("/data/local/tmp/ime-assistant.apk");
+                   adb->run({QStringLiteral("-s"), serial, QStringLiteral("push"), apk, remote},
+                            [adb, serial, remote, cb](bool ok3, const QByteArray &,
+                                                      const QByteArray &err) {
+                                if (!ok3) {
                                     if (cb)
-                                        cb(false, QStringLiteral("安装失败：%1")
-                                                      .arg(text.left(120)));
+                                        cb(false, QStringLiteral("推送失败：%1")
+                                                      .arg(QString::fromUtf8(err).trimmed()
+                                                               .left(120)));
                                     return;
                                 }
                                 adb->shell(serial,
-                                            QStringLiteral("pm grant com.scrcpy.imeassistant android.permission.WRITE_SECURE_SETTINGS; cmd appops set com.scrcpy.imeassistant android:write_settings allow; pm grant com.scrcpy.imeassistant com.android.permission.GET_INSTALLED_APPS"),
-                                            [adb, serial, cb](bool, const QByteArray &, const QByteArray &) {
-                                                rememberCurrent(adb, serial, [adb, serial, cb]() {
-                                                    switchTo(adb, serial, cb);
-                                                });
-                                            },
-                                            15000);
+                                           QStringLiteral("pm install -r %1").arg(remote),
+                                           [adb, serial, cb](bool ok4, const QByteArray &out4,
+                                                             const QByteArray &err4) {
+                                               const QString text = QString::fromUtf8(
+                                                                        ok4 ? out4 : err4)
+                                                                        .trimmed();
+                                               if (!ok4
+                                                   || !text.contains(
+                                                       QStringLiteral("Success"))) {
+                                                   if (cb)
+                                                       cb(false, QStringLiteral("安装失败：%1")
+                                                                     .arg(text.left(120)));
+                                                   return;
+                                               }
+                                               grantAndSwitch(adb, serial, cb);
+                                           },
+                                           60000);
                             },
                             60000);
-             },
-             60000);
+               },
+               15000);
 }
 
 void restore(AdbManager *adb, const QString &serial,

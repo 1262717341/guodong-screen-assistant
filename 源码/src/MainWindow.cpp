@@ -2,6 +2,7 @@
 
 #include "AdbManager.h"
 #include "Chrome.h"
+#include "DeviceGuard.h"
 #include "Icons.h"
 #include "ImeHelper.h"
 #include "MirrorView.h"
@@ -237,7 +238,13 @@ MainWindow::MainWindow(QWidget *parent)
         m_soundOff = (Settings::audioMode() == QLatin1String("pc"));
         // 新会话的电脑端播放器默认不静音；「声音」按钮的状态必须从这里起算
         m_audioMuted = false;
-        // 「连接时自动安装并启用」：以前只有开关没有动作，这里真正接上
+        // 看门狗心跳：每 2 秒把「还在投屏 + 恢复目标（原输入法、原息屏时间）」发给手机插件；
+        // 电脑端崩溃/断线后插件 5 秒收不到心跳会自动恢复
+        if (!m_serial.isEmpty()) {
+            DeviceGuard::startHeartbeat(m_adb, m_serial, m_serial);
+            m_pollTimer->stop();   // 投屏期间不再每 5 秒起一次 adb 进程查设备，避免周期性抖动
+        }
+        // 「连接时自动安装并启用」：首次或插件升级时才真正 push + 安装，已是最新则只确认状态
         if (Settings::imeAuto() && !m_serial.isEmpty()) {
             ImeHelper::install(m_adb, m_serial, [this](bool ok, const QString &text) {
                 if (!ok)
@@ -259,8 +266,19 @@ MainWindow::MainWindow(QWidget *parent)
         m_stage->view()->clearFrame();
         if (m_fullView)
             m_fullView->clearFrame();
-        // 手机还停在 ADB 输入法会打字不出字：停止时把原输入法换回去
+        // 手机还停在 ADB 输入法会打字不出字：停止时把原输入法换回去；息屏时间也写回原值
+        DeviceGuard::stopHeartbeat(m_adb, m_serial, true);
+        DeviceGuard::restoreScreenTimeout(m_adb, m_serial, [this](bool ok, const QString &text) {
+            if (m_statusPage) {
+                if (ok && Settings::pendingScreenTimeout().isEmpty())
+                    m_statusPage->appendLog(text);
+                else if (!ok)
+                    m_statusPage->appendLog(text, true);
+            }
+        });
         ImeHelper::restore(m_adb, m_serial, nullptr);
+        if (!m_pollTimer->isActive())
+            m_pollTimer->start();
         if (m_controlPage)
             m_controlPage->refreshImeState();
         if (Settings::screenOffOnClose() && !m_serial.isEmpty())
@@ -284,7 +302,13 @@ MainWindow::MainWindow(QWidget *parent)
         m_stage->view()->clearFrame();
         if (m_controlPage)
             m_controlPage->refreshImeState();
+        // 异常断开不 disarm：停掉本机心跳，让手机端看门狗 5 秒后用最后一次心跳里的目标兜底恢复；
+        // 电脑端这边也尽力写回（设备还在时立即生效）
+        DeviceGuard::stopHeartbeat(m_adb, m_serial, false);
+        DeviceGuard::restoreScreenTimeout(m_adb, m_serial, nullptr);
         ImeHelper::restore(m_adb, m_serial, nullptr);
+        if (!m_pollTimer->isActive())
+            m_pollTimer->start();
         notify(QStringLiteral("投屏失败"), reason, true);
     });
     connect(m_session, &ScrcpySession::deviceClipboard, this, [this](const QString &text) {
@@ -973,6 +997,10 @@ void MainWindow::startMirror(const QString &serial)
 {
     if (serial.isEmpty())
         return;
+    // 先同步把上一次异常退出残留的恢复目标（原输入法/原息屏时间）写回手机，
+    // 再进入本次会话的快照——否则可能把上次被改大的值当成「原值」再存一遍
+    ImeHelper::restoreBlocking(serial);
+    DeviceGuard::restoreScreenTimeoutBlocking(serial);
     applyDevice(serial);
 
     // 摄像头模式与按屏幕镜像共用同一套 socket，凭 server 参数切换
@@ -1243,8 +1271,9 @@ void MainWindow::applyDevice(const QString &serial)
         m_appsPage->setSerial(serial);
     if (m_filesPage)
         m_filesPage->setSerial(serial);
-    // 上次异常退出没来得及恢复的输入法，设备一露面就补回来
+    // 上次异常退出没来得及恢复的输入法/息屏时间，设备一露面就补回来
     ImeHelper::restore(m_adb, serial, nullptr);
+    DeviceGuard::restoreScreenTimeout(m_adb, serial, nullptr);
     if (m_controlPage)
         m_controlPage->refreshImeState();
     refreshHud();
@@ -2015,9 +2044,11 @@ void MainWindow::closeEvent(QCloseEvent *event)
         m_session->stop();
         QThread::msleep(150);
     }
-    // 关窗时异步回调来不及跑：同步把手机原来的输入法换回去，别留个 ADB 键盘在手机上
-    if (!m_serial.isEmpty())
+    // 关窗时异步回调来不及跑：同步把手机原来的输入法和息屏时间换回去
+    if (!m_serial.isEmpty()) {
         ImeHelper::restoreBlocking(m_serial);
+        DeviceGuard::restoreScreenTimeoutBlocking(m_serial);
+    }
     m_adb->cancelAll();
     if (m_tray) {
         m_tray->hide();

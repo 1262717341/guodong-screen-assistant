@@ -61,6 +61,20 @@ public:
     static void setPendingIme(const QString &v) { store().setValue("ime/pending", v); }
     static void clearPendingIme() { store().remove("ime/pending"); }
 
+    // 被 scrcpy-server（stay_awake）改大的原息屏时间：写入 <serial>|<毫秒>，停止/断线/关窗时写回
+    static QString pendingScreenTimeout() { return store().value("screen/pending").toString(); }
+    static void setPendingScreenTimeout(const QString &v) { store().setValue("screen/pending", v); }
+    static void clearPendingScreenTimeout() { store().remove("screen/pending"); }
+
+    // 被 scrcpy-server（stay_awake）改掉的「充电时保持唤醒」原值：<serial>|<0..7>，-1 表示无记录
+    static QString pendingStayOn() { return store().value("stay/pending").toString(); }
+    static void setPendingStayOn(const QString &v) { store().setValue("stay/pending", v); }
+    static void clearPendingStayOn() { store().remove("stay/pending"); }
+
+    // 已通过电脑端安装/升级过的插件 APK 版本号（versionName）；与内置 APK 不一致时自动重装一次
+    static QString installedImeVersion() { return store().value("ime/apkVersion").toString(); }
+    static void setInstalledImeVersion(const QString &v) { store().setValue("ime/apkVersion", v); }
+
     static bool stayAwake() { return store().value("video/stayAwake", true).toBool(); }
     static void setStayAwake(bool v) { store().setValue("video/stayAwake", v); }
 

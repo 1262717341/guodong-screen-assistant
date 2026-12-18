@@ -119,12 +119,32 @@ void H264Decoder::push(const QByteArray &accessUnit)
         return;
     QMutexLocker lock(&m_mutex);
     // H.264 帧间有依赖：压缩包不能随便丢，丢一个 P 帧后面全花。
-    // 只有严重积压（解码明显跟不上）时才整批丢掉，并要求从下一个 IDR 重新起解。
+    // 积压时不再「整批清空」让画面干等下一颗 IDR（i-frame-interval=1 时最长约 1 秒）：
+    // 先找队列里最后一个关键帧，只丢掉它之前的旧帧，下一帧直接从这颗关键帧起解；
+    // 队列里完全没有关键帧（或积压大到离谱）才清空并等待下一个 IDR。
     if (m_queue.size() > 12) {
-        m_dropped.fetchAndAddRelaxed(m_queue.size());
-        m_queue.clear();
-        m_arriveQ.clear();
-        m_needKey.storeRelease(1);
+        int keepFrom = -1;
+        for (int i = m_queue.size() - 1; i >= 0; --i) {
+            if (isKeyFrame(m_queue.at(i))) {
+                keepFrom = i;
+                break;
+            }
+        }
+        if (keepFrom > 0 && m_queue.size() <= 24) {
+            for (int i = 0; i < keepFrom; ++i) {
+                m_queue.dequeue();
+                if (!m_arriveQ.isEmpty())
+                    m_arriveQ.dequeue();
+            }
+            m_dropped.fetchAndAddRelaxed(keepFrom);
+            // run() 见到 needKey 会先 flush 解码器，再从队首这颗关键帧重新起解
+            m_needKey.storeRelease(1);
+        } else if (keepFrom != 0 || m_queue.size() > 24) {
+            m_dropped.fetchAndAddRelaxed(m_queue.size());
+            m_queue.clear();
+            m_arriveQ.clear();
+            m_needKey.storeRelease(1);
+        }
     }
     m_queue.enqueue(accessUnit);
     if (m_queue.size() > m_queueMax)
@@ -244,9 +264,11 @@ void H264Decoder::run()
         // IDR / SPS 帧前拼上 extradata，保证随时能从任意关键帧起解
         const bool key = isKeyFrame(data);
         // 出错或积压丢过包之后，P 帧已经没有参考帧了，继续喂只会一路花屏，
-        // 必须等到下一个 IDR 再重新起解。
-        if (m_needKey.loadAcquire() && !key)
+        // 必须等到下一个 IDR 再重新起解。这些被跳过的帧同样是丢掉，计入丢帧统计。
+        if (m_needKey.loadAcquire() && !key) {
+            m_dropped.fetchAndAddRelaxed(1);
             continue;
+        }
         if (m_needKey.loadAcquire() && key) {
             avcodec_flush_buffers(ctx);
             m_needKey.storeRelease(0);
@@ -333,6 +355,8 @@ void H264Decoder::run()
             if (m_framePosted.testAndSetOrdered(0, 1))
                 QMetaObject::invokeMethod(this, [this]() { deliverFrame(); },
                                           Qt::QueuedConnection);
+            else
+                m_dropped.fetchAndAddRelaxed(1);   // 上一帧 GUI 还没取走就被这一帧覆盖
         }
         av_frame_unref(frame);
     }

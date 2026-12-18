@@ -570,10 +570,20 @@ void MirrorView::wheelEvent(QWheelEvent *event)
     if (!m_session || m_srcSize.isEmpty())
         return;
     const QPoint d = toDevice(event->position());
-    const double steps = event->angleDelta().y() / 120.0;
-    // 滚轮向下 = 页面向下滚动；scrcpy 的 vScroll 正方向与手指滑动一致（向上为正），
-// 所以滚轮上滚（steps>0）应发送正的 vScroll
-    m_session->sendScroll(d.x(), d.y(), 0.0f, float(steps * 2.0));
+    // 标准鼠标一格 angleDelta=120 → 1.0；高精度滚轮/触摸板按比例给小数，服务端会还原成
+    // [-1,1] 的滚动量。水平滚轮同样转发。滚轮向下 steps<0，与手指向上滑动方向相反，
+    // 保持原符号约定：滚轮上滚 steps>0 发正 vScroll。
+    double dx = 0.0, dy = 0.0;
+    if (!event->angleDelta().isNull()) {
+        dx = event->angleDelta().x() / 120.0;
+        dy = event->angleDelta().y() / 120.0;
+    } else if (!event->pixelDelta().isNull()) {
+        dx = event->pixelDelta().x() / 120.0;
+        dy = event->pixelDelta().y() / 120.0;
+    }
+    if (qAbs(dy) < 0.001 && qAbs(dx) < 0.001)
+        return;
+    m_session->sendScroll(d.x(), d.y(), float(dx), float(dy));
     event->accept();
 }
 

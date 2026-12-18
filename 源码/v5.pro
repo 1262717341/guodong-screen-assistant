@@ -31,6 +31,7 @@ SOURCES += \
     src/AppMeta.cpp \
     src/ApkRes.cpp \
     src/ImeHelper.cpp \
+    src/DeviceGuard.cpp \
     src/pages/ConnectionsPage.cpp \
     src/pages/ControlPanel.cpp \
     src/pages/AppsPage.cpp \
@@ -57,6 +58,7 @@ HEADERS += \
     src/AppMeta.h \
     src/ApkRes.h \
     src/ImeHelper.h \
+    src/DeviceGuard.h \
     src/pages/ConnectionsPage.h \
     src/pages/ControlPanel.h \
     src/pages/AppsPage.h \
