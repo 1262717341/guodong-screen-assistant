@@ -747,15 +747,22 @@ void HudDock::setInfo(const QString &live, const QString &fps, const QString &re
         if (!p.isEmpty())
             shown << p;
     }
-    m_info->setText(shown.join(QStringLiteral(" · ")));
+    const QString info = shown.join(QStringLiteral(" · "));
+    if (m_info->text() != info)
+        m_info->setText(info);
 }
 
 void HudDock::setLive(const QString &text, bool on)
 {
-    m_live->setText(text);
-    m_live->setObjectName(on ? "HudLiveOn" : "HudLive");
-    m_live->style()->unpolish(m_live);
-    m_live->style()->polish(m_live);
+    const QString wantName = on ? QStringLiteral("HudLiveOn") : QStringLiteral("HudLive");
+    if (m_live->text() != text)
+        m_live->setText(text);
+    // 样式没变就不 unpolish/polish：之前每 900 ms 无条件重算一次整棵样式表，白耗 GUI 线程
+    if (m_live->objectName() != wantName) {
+        m_live->setObjectName(wantName);
+        m_live->style()->unpolish(m_live);
+        m_live->style()->polish(m_live);
+    }
 }
 
 // =====================================================================

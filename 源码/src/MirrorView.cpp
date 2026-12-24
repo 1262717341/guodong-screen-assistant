@@ -160,19 +160,19 @@ void MirrorView::setSession(ScrcpySession *session)
     m_session = session;
 }
 
-void MirrorView::setNv12(const QByteArray &y, const QByteArray &u, const QByteArray &v, int w, int h)
+void MirrorView::setNv12(const Nv12FramePtr &frame)
 {
+    if (!frame || frame->w <= 0 || frame->h <= 0 || frame->y.isEmpty())
+        return;
     const bool first = m_srcSize.isEmpty();
-    m_y = y;
-    m_u = u;
-    m_v = v;
-    m_srcSize = QSize(w, h);
+    m_frame = frame;
+    m_srcSize = QSize(frame->w, frame->h);
     m_texDirty = true;
     if (!m_tick.isValid())
         m_tick.start();
     m_pendingSince = m_tick.elapsed();   // 诊断：记下这一帧到达控件的时刻
     update();
-    if (first && w > 0 && h > 0)
+    if (first)
         emit firstFrameArrived();
 }
 
@@ -186,9 +186,7 @@ void MirrorView::setVideoSize(const QSize &size)
 
 void MirrorView::clearFrame()
 {
-    m_y.clear();
-    m_u.clear();
-    m_v.clear();
+    m_frame.reset();
     m_srcSize = QSize();
     m_texDirty = true;
     update();
@@ -328,16 +326,19 @@ void MirrorView::resizeGL(int w, int h)
 
 void MirrorView::uploadTextures()
 {
-    if (!m_texDirty || m_srcSize.isEmpty() || m_y.isEmpty())
+    if (!m_texDirty || m_srcSize.isEmpty() || !m_frame)
         return;
     const int w = m_srcSize.width();
     const int h = m_srcSize.height();
     const int cw = w / 2, ch = h / 2;
     if (cw <= 0 || ch <= 0)
         return;
-    if (size_t(m_y.size()) < size_t(w) * size_t(h)
-        || size_t(m_u.size()) < size_t(cw) * size_t(ch)
-        || size_t(m_v.size()) < size_t(cw) * size_t(ch))
+    const QByteArray &y = m_frame->y;
+    const QByteArray &u = m_frame->u;
+    const QByteArray &v = m_frame->v;
+    if (size_t(y.size()) < size_t(w) * size_t(h)
+        || size_t(u.size()) < size_t(cw) * size_t(ch)
+        || size_t(v.size()) < size_t(cw) * size_t(ch))
         return;
 
     const GLint ifmt = m_modernGl ? GL_R8 : GL_LUMINANCE;
@@ -358,11 +359,11 @@ void MirrorView::uploadTextures()
     }
 
     glBindTexture(GL_TEXTURE_2D, m_texY);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, efmt, GL_UNSIGNED_BYTE, m_y.constData());
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, efmt, GL_UNSIGNED_BYTE, y.constData());
     glBindTexture(GL_TEXTURE_2D, m_texU);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, efmt, GL_UNSIGNED_BYTE, m_u.constData());
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, efmt, GL_UNSIGNED_BYTE, u.constData());
     glBindTexture(GL_TEXTURE_2D, m_texV);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, efmt, GL_UNSIGNED_BYTE, m_v.constData());
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, efmt, GL_UNSIGNED_BYTE, v.constData());
 
     m_texDirty = false;
 }
@@ -451,7 +452,7 @@ void MirrorView::paintGL()
     glClearColor(0.039f, 0.047f, 0.063f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (m_srcSize.isEmpty() || m_y.isEmpty()) {
+    if (m_srcSize.isEmpty() || !m_frame) {
         paintPlaceholder();
         return;
     }

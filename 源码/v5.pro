@@ -43,6 +43,7 @@ SOURCES += \
 
 HEADERS += \
     src/Version.h \
+    src/VideoFrame.h \
     src/MainWindow.h \
     src/Chrome.h \
     src/DetailPopup.h \

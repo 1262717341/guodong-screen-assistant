@@ -1,5 +1,7 @@
 #pragma once
 
+#include "VideoFrame.h"
+
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QImage>
@@ -78,9 +80,8 @@ signals:
     void started();
     void stopped();
     void failed(const QString &reason);
-    // 解码输出直接是 NV12 三个平面，渲染层上传成纹理由 GPU 转 RGB
-    void nv12Frame(const QByteArray &y, const QByteArray &u, const QByteArray &v,
-                   int w, int h, qint64 ptsMs);
+    // 解码输出直接是 NV12 三个平面（共享引用传递，不再整帧拷贝），渲染层上传成纹理
+    void nv12Frame(const Nv12FramePtr &frame);
     void videoSizeChanged(int width, int height);
     void deviceClipboard(const QString &text);
     void audioPcm(const QByteArray &pcm);
@@ -153,4 +154,6 @@ private:
     qint64 m_ptsDiffMin = 0;
     qint64 m_ptsDiffMax = 0;
     qint64 m_ptsDiffCount = 0;
+    // 「请求关键帧」日志节流，避免卡顿期间刷屏
+    qint64 m_lastKeyReqLogMs = 0;
 };

@@ -2,6 +2,11 @@
 
 > 版本号唯一来源：`src/Version.h`（`AppInfo::kVersion`），改动后需同步 `ScrcpyNative_resource.rc` 里的数字版本。
 
+## 5.2.8
+
+- 投屏卡顿/掉帧优化：`H264Decoder` 自动启用 D3D11VA 硬件解码（失败回退 6 线程软解，`SCRCPY_SW_DECODE=1` 强制软解），新增 `src/VideoFrame.h` NV12 共享帧与对象池零拷贝管线；音视频解析游标化、修复 pts 掩码、积压上限 24 帧并主动发 `TYPE_RESET_VIDEO` 请求关键帧；`DeviceGuard` 改常驻 `adb shell` + `cmd activity` 心跳并加 Job Object 回收，`stay_on` 7 归一化 0；HUD/状态页/输入法安装检查减负。
+- 实测（1200×2608，60 fps）：纯解码峰值 8–15 ms（软解 31–52 ms），队列峰值 1–2 帧（基线 8–11 帧），GUI 取帧等待峰值 8–20 ms（基线 81 ms）。
+
 ## 5.2.7
 
 - 修正滚轮滚动量定点编码：恢复协议范围 [-16,16]（wire = v/16*32767），一格滚轮 v=1.0，服务端还原 0.9995；修复 v5.2.6 因 [-1,1] 编码被服务端 ×16 成 16.0 导致抖音横屏刷跳 1.5 个视频/卡半截。

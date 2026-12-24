@@ -13,6 +13,8 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QShowEvent>
+#include <QStringList>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -150,15 +152,37 @@ void StatusPage::setSerial(const QString &serial)
 
 void StatusPage::setMirrorStatus(bool soundOff, bool mirrored, int rotation)
 {
+    if (m_soundOff == soundOff && m_mirrored == mirrored && m_rotation == rotation)
+        return;
     m_soundOff = soundOff;
     m_mirrored = mirrored;
     m_rotation = rotation;
+    if (isVisible())
+        tick();
+}
+
+void StatusPage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    tick();
+    if (m_log && !m_pendingLogs.isEmpty()) {
+        for (const QString &html : m_pendingLogs)
+            m_log->appendHtml(html);
+        m_pendingLogs.clear();
+        if (m_log->verticalScrollBar())
+            m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+    }
 }
 
 void StatusPage::tick()
 {
-    if (!m_session)
+    if (!m_session || !isVisible())
         return;
+    // 值没变就不 setText：QLabel 每次 setText 都会重排/重绘，1 秒一次也会造成可见的周期性卡顿
+    auto setVal = [](QLabel *l, const QString &text) {
+        if (l && l->text() != text)
+            l->setText(text);
+    };
     if (m_sound) {
         const QString mode = Settings::audioMode();
         QString text;
@@ -173,32 +197,32 @@ void StatusPage::tick()
                         ? QStringLiteral(" · 已收 %1 KB").arg(m_session->audioBytes() / 1024)
                         : QStringLiteral(" · 等待音频…");
         }
-        m_sound->setText(text);
+        setVal(m_sound, text);
     }
     if (m_view)
-        m_view->setText(m_rotation == 0
-                            ? (m_mirrored ? QStringLiteral("镜像") : QStringLiteral("正视图"))
-                            : QStringLiteral("旋转 %1°").arg(m_rotation));
+        setVal(m_view, m_rotation == 0
+                           ? (m_mirrored ? QStringLiteral("镜像") : QStringLiteral("正视图"))
+                           : QStringLiteral("旋转 %1°").arg(m_rotation));
     const bool running = m_session->isStreaming();
     const qint64 frames = m_session->frameCount();
 
     if (running) {
         m_currentFps = int(qMax<qint64>(0, frames - m_lastFrames));
-        m_fps->setText(QStringLiteral("%1").arg(m_currentFps));
-        m_res->setText(m_session->videoWidth() > 0
-                           ? QStringLiteral("%1 × %2").arg(m_session->videoWidth()).arg(m_session->videoHeight())
-                           : QStringLiteral("—"));
-        m_frames->setText(QString::number(frames));
-        m_codec->setText(QStringLiteral("H.264"));
-        m_bitrate->setText(QStringLiteral("%1 Mbps").arg(Settings::bitRate() / 1000000));
-        m_drops->setText(QString::number(m_session->droppedFrames()));
+        setVal(m_fps, QStringLiteral("%1").arg(m_currentFps));
+        setVal(m_res, m_session->videoWidth() > 0
+                          ? QStringLiteral("%1 × %2").arg(m_session->videoWidth()).arg(m_session->videoHeight())
+                          : QStringLiteral("—"));
+        setVal(m_frames, QString::number(frames));
+        setVal(m_codec, QStringLiteral("H.264"));
+        setVal(m_bitrate, QStringLiteral("%1 Mbps").arg(Settings::bitRate() / 1000000));
+        setVal(m_drops, QString::number(m_session->droppedFrames()));
     } else {
-        m_fps->setText(QStringLiteral("—"));
-        m_res->setText(QStringLiteral("—"));
-        m_frames->setText(QStringLiteral("0"));
-        m_codec->setText(QStringLiteral("H.264"));
-        m_bitrate->setText(QStringLiteral("%1 Mbps").arg(Settings::bitRate() / 1000000));
-        m_drops->setText(QStringLiteral("0"));
+        setVal(m_fps, QStringLiteral("—"));
+        setVal(m_res, QStringLiteral("—"));
+        setVal(m_frames, QStringLiteral("0"));
+        setVal(m_codec, QStringLiteral("H.264"));
+        setVal(m_bitrate, QStringLiteral("%1 Mbps").arg(Settings::bitRate() / 1000000));
+        setVal(m_drops, QStringLiteral("0"));
     }
     m_lastFrames = frames;
 }
@@ -208,12 +232,16 @@ void StatusPage::appendLog(const QString &line, bool error)
     if (!m_log)
         return;
     const QString ts = QDateTime::currentDateTime().toString("HH:mm:ss");
-    if (error)
-        m_log->appendHtml(QStringLiteral("<span style='color:#ee6b6e'>[%1] %2</span>")
-                              .arg(ts, line.toHtmlEscaped()));
-    else
-        m_log->appendHtml(QStringLiteral("<span style='color:#8b8f96'>[%1]</span> %2")
-                              .arg(ts, line.toHtmlEscaped()));
+    const QString html = error
+        ? QStringLiteral("<span style='color:#ee6b6e'>[%1] %2</span>").arg(ts, line.toHtmlEscaped())
+        : QStringLiteral("<span style='color:#8b8f96'>[%1]</span> %2").arg(ts, line.toHtmlEscaped());
+    if (!isVisible()) {
+        m_pendingLogs << html;
+        while (m_pendingLogs.size() > 500)
+            m_pendingLogs.removeFirst();
+        return;
+    }
+    m_log->appendHtml(html);
     if (m_log->verticalScrollBar())
         m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
 }

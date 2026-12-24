@@ -1,5 +1,7 @@
 #pragma once
 
+#include "VideoFrame.h"
+
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QImage>
@@ -25,8 +27,8 @@ public:
     ~MirrorView() override;
 
     void setSession(ScrcpySession *session);
-    // y: w×h，u/v: (w/2)×(h/2)，都是紧凑排列的一字节灰度平面
-    void setNv12(const QByteArray &y, const QByteArray &u, const QByteArray &v, int w, int h);
+    // 解码线程产出的 NV12 帧（共享引用，零拷贝取走；y: w×h，u/v: (w/2)×(h/2)）
+    void setNv12(const Nv12FramePtr &frame);
     // 设备侧真实视频尺寸。触摸坐标必须按真实分辨率反算，否则点击位置会整体偏移。
     void setVideoSize(const QSize &size);
     void clearFrame();
@@ -74,7 +76,7 @@ private:
     void releaseGlResources();
 
     ScrcpySession *m_session = nullptr;
-    QByteArray m_y, m_u, m_v;
+    Nv12FramePtr m_frame;
     QSize m_srcSize;
     QSize m_videoSize;
     QString m_placeholder = QStringLiteral("尚未开始投屏");

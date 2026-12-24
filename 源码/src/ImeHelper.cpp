@@ -311,6 +311,14 @@ void install(AdbManager *adb, const QString &serial,
             cb(false, QStringLiteral("请先连接设备"));
         return;
     }
+    // 短时间重连（例如切换画质自动重连）：上一条会话刚确认过插件是最新版且正在使用，
+    // 不用再跑两条 adb shell 去查包名和默认输入法，直接放行，避免首帧阶段多两次手机端命令。
+    if (Settings::installedImeVersion() == QString::fromLatin1(kImeApkVersion)
+        && imeRecentlyReady(serial)) {
+        if (cb)
+            cb(true, QStringLiteral("中文输入插件已就绪"));
+        return;
+    }
     // 先看插件装没装、是不是内置的最新版：
     // 已装且版本一致时不再 push + pm install -r（以前每次投屏首帧后都会重装一遍，
     // 手机端 PackageManager 安装恰好撞上刚开始推流，首几秒最容易掉帧）。

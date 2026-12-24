@@ -126,8 +126,19 @@ void ScrcpySession::start(const SessionOptions &options)
     // 时间戳必须跟真实帧率走，否则 60fps 流被按 30fps 计时，解码器越攒越慢
     m_decoder->setFrameRate(m_opts.maxFps > 0 ? m_opts.maxFps : 60);
     connect(m_decoder, &H264Decoder::nv12Ready, this,
-            [this](const QByteArray &y, const QByteArray &u, const QByteArray &v, int w, int h,
-                   qint64 ts) { emit nv12Frame(y, u, v, w, h, ts); });
+            [this](const Nv12FramePtr &frame) { emit nv12Frame(frame); });
+    connect(m_decoder, &H264Decoder::keyFrameRequested, this, [this]() {
+        if (m_state != Streaming || !m_control)
+            return;
+        // scrcpy 控制消息 TYPE_RESET_VIDEO = 17（无负载）：让服务端立刻重启编码并补一颗 IDR。
+        // 积压丢帧后不用干等下一颗 1 秒定时关键帧，把卡顿恢复窗口从最长 1 秒压到几十毫秒。
+        sendEmpty(17);
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - m_lastKeyReqLogMs > 3000) {
+            m_lastKeyReqLogMs = now;
+            emit log(QStringLiteral("[解码] 检测到帧积压，已向手机请求立即补关键帧"));
+        }
+    });
     connect(m_decoder, &H264Decoder::sizeChanged, this, [this](int w, int h) {
         m_videoW = w;
         m_videoH = h;
@@ -407,8 +418,15 @@ void ScrcpySession::onVideoReadyRead()
         return;
     }
 
-    while (m_videoBuf.size() >= 12) {
-        const uchar *p = reinterpret_cast<const uchar *>(m_videoBuf.constData());
+    // 所有读取都在本地游标上做，循环结束后最多整体前移一次；
+    // 以前每解析一个包就 remove(0, n) 一次，一次读到几十帧 / 几百 KB 时是 O(n²) 的 memmove，
+    // 正好在「刚连接」和「空闲后恢复」这种突发数据时把 GUI 线程卡住几十毫秒。
+    const int total = m_videoBuf.size();
+    const uchar *base = reinterpret_cast<const uchar *>(m_videoBuf.constData());
+    int pos = 0;
+    bool aborted = false;
+    while (total - pos >= 12) {
+        const uchar *p = base + pos;
         const quint64 ptsFlags = be64(p);
         const quint32 size = be32(p + 8);
 
@@ -420,22 +438,24 @@ void ScrcpySession::onVideoReadyRead()
                 m_videoH = int(h);
                 emit videoSizeChanged(m_videoW, m_videoH);
             }
-            m_videoBuf.remove(0, 12);
+            pos += 12;
             continue;
         }
         if (size > quint32(kMaxPayload)) {
             fail(QStringLiteral("视频数据包异常（%1 字节），已中断").arg(size));
-            return;
+            aborted = true;
+            break;
         }
-        if (quint32(m_videoBuf.size()) < 12 + size)
+        if (quint32(total - pos) < 12 + size)
             break;
 
-        const QByteArray payload = m_videoBuf.mid(12, int(size));
-        m_videoBuf.remove(0, 12 + int(size));
+        const uchar *payload = p + 12;
+        const int payloadSize = int(size);
+        pos += 12 + payloadSize;
 
         if (ptsFlags & (quint64(1) << 62)) {      // config 包（SPS/PPS）
             if (m_decoder)
-                m_decoder->setExtraData(payload);
+                m_decoder->setExtraData(QByteArray(reinterpret_cast<const char *>(payload), payloadSize));
             emit log(QStringLiteral("收到编解码配置（SPS/PPS，%1 字节）").arg(size));
             continue;
         }
@@ -449,8 +469,9 @@ void ScrcpySession::onVideoReadyRead()
         // 它与「PC 收到的墙钟时刻」的差里含一个未知的固定偏移，
         // 但差值本身的跨度（max-min）就是链路抖动量：
         // 跨度小 = 管线延迟固定；跨度大 = 中间有队列在积压。
+        // 注意：低 61 位才是 pts，bit61 是关键帧标记，必须掩掉，否则每颗 IDR 都会算出 2^61 的假时差。
         {
-            const qint64 ptsUs = qint64(ptsFlags & 0x3FFFFFFFFFFFFFFFULL);
+            const qint64 ptsUs = qint64(ptsFlags & ((quint64(1) << 61) - 1));
             if (ptsUs > 0) {
                 const qint64 diff = QDateTime::currentMSecsSinceEpoch() - ptsUs / 1000;
                 if (m_ptsDiffMin == 0 || diff < m_ptsDiffMin)
@@ -462,7 +483,7 @@ void ScrcpySession::onVideoReadyRead()
         }
 
         if (m_decoder)
-            m_decoder->push(payload);
+            m_decoder->push(reinterpret_cast<const char *>(payload), payloadSize);
 
         if (!m_sawFirstFrame) {
             m_sawFirstFrame = true;
@@ -475,6 +496,14 @@ void ScrcpySession::onVideoReadyRead()
             if (m_opts.turnScreenOff)
                 QTimer::singleShot(400, this, [this]() { setScreenPower(false); });
         }
+    }
+    if (aborted)
+        return;
+    if (pos > 0) {
+        if (pos >= m_videoBuf.size())
+            m_videoBuf.clear();          // 保留已分配容量，避免下一轮反复 realloc
+        else
+            m_videoBuf.remove(0, pos);   // 每轮 readyRead 最多搬一次
     }
 
     if (m_statsTimer.elapsed() > 5000) {
@@ -538,21 +567,25 @@ void ScrcpySession::onAudioReadyRead()
             emit log(QStringLiteral("电脑扬声器打开失败：%1").arg(m_player->lastError()), true);
     }
     // scrcpy 5.x：逐包 12 字节帧头（pts u64 BE + len u32 BE），后面是 s16le 双声道 PCM
-    while (m_audioBuf.size() >= 12) {
-        const uchar *p = reinterpret_cast<const uchar *>(m_audioBuf.constData());
+    // 与视频一样用游标解析，循环结束只前移/清理一次，避免每 20 ms 一包做 remove(0,n)
+    const int total = m_audioBuf.size();
+    const uchar *base = reinterpret_cast<const uchar *>(m_audioBuf.constData());
+    int pos = 0;
+    while (total - pos >= 12) {
+        const uchar *p = base + pos;
         const quint64 ptsFlags = be64(p);
         const quint32 size = be32(p + 8);
         if (size == 0 || size > 1024 * 1024 || (size & 1u)) {
-            // 认不出帧头：按原始 PCM 直接播放，避免整段没声音
-            if (m_player)
-                m_player->write(m_audioBuf);
-            m_audioBuf.clear();
+            // 认不出帧头：把剩余数据按原始 PCM 直接播放，避免整段没声音
+            if (m_player && total > pos)
+                m_player->write(QByteArray(reinterpret_cast<const char *>(base + pos), total - pos));
+            pos = total;
             break;
         }
-        if (quint32(m_audioBuf.size()) < 12 + size)
+        if (quint32(total - pos) < 12 + size)
             break;
-        const QByteArray payload = m_audioBuf.mid(12, int(size));
-        m_audioBuf.remove(0, 12 + int(size));
+        const QByteArray payload(reinterpret_cast<const char *>(p + 12), int(size));
+        pos += 12 + int(size);
         if (ptsFlags & (quint64(1) << 62))   // config 包跳过
             continue;
         m_audioTotalBytes += payload.size();
@@ -564,6 +597,12 @@ void ScrcpySession::onAudioReadyRead()
             m_player->write(payload);
         if (m_player && !m_player->isMuted())
             emit audioPcm(payload);
+    }
+    if (pos > 0) {
+        if (pos >= m_audioBuf.size())
+            m_audioBuf.clear();
+        else
+            m_audioBuf.remove(0, pos);
     }
 }
 

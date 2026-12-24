@@ -193,15 +193,13 @@ MainWindow::MainWindow(QWidget *parent)
     }
 
     connect(m_session, &ScrcpySession::nv12Frame, this,
-            [this](const QByteArray &y, const QByteArray &u, const QByteArray &v, int w, int h,
-                   qint64) {
-        // 留一份最新帧，进全屏时新视图不用等下一帧
-        m_nv12Y = y;
-        m_nv12U = u;
-        m_nv12V = v;
-        m_nv12Size = QSize(w, h);
+            [this](const Nv12FramePtr &frame) {
+        if (!frame || frame->w <= 0 || frame->h <= 0)
+            return;
+        // 留一份最新帧引用，进全屏时新视图不用等下一帧；shared_ptr 传引用，零拷贝
+        m_nv12Frame = frame;
         if (m_stage->view()) {
-            m_stage->view()->setNv12(y, u, v, w, h);
+            m_stage->view()->setNv12(frame);
             // 停止时解码线程还在路上的帧会晚到：这时候不能再把画面翻出来，
             // 否则 HUD 写着「待机」、屏幕上还挂着手机的最后一帧
             if (m_stage->view()->isHidden()
@@ -211,7 +209,7 @@ MainWindow::MainWindow(QWidget *parent)
             }
         }
         if (m_fullView && m_fullView->isVisible())
-            m_fullView->setNv12(y, u, v, w, h);
+            m_fullView->setNv12(frame);
     });
     connect(m_session, &ScrcpySession::audioPcm, this, [this](const QByteArray &pcm) {
         if (m_recordState == RecordState::Recording && m_recorder && m_recorder->hasAudio())
@@ -244,13 +242,20 @@ MainWindow::MainWindow(QWidget *parent)
             DeviceGuard::startHeartbeat(m_adb, m_serial, m_serial);
             m_pollTimer->stop();   // 投屏期间不再每 5 秒起一次 adb 进程查设备，避免周期性抖动
         }
-        // 「连接时自动安装并启用」：首次或插件升级时才真正 push + 安装，已是最新则只确认状态
+        // 「连接时自动安装并启用」：首次或插件升级时才真正 push + 安装，已是最新则只确认状态。
+        // 推迟 1.5 秒再做：首帧刚到时手机端正在起编码器 + 本机在补第一颗 IDR，
+        // 这时候再跑 adb shell 查包名/设置会和首屏抢资源，正是「刚连接时卡一下」的来源之一。
         if (Settings::imeAuto() && !m_serial.isEmpty()) {
-            ImeHelper::install(m_adb, m_serial, [this](bool ok, const QString &text) {
-                if (!ok)
-                    notify(QStringLiteral("中文输入插件未能启用"), text, true);
-                else if (m_statusPage)
-                    m_statusPage->appendLog(QStringLiteral("中文输入插件已启用"));
+            const QString serial = m_serial;
+            QTimer::singleShot(1500, this, [this, serial]() {
+                if (!m_session || !m_session->isStreaming() || m_serial != serial)
+                    return;
+                ImeHelper::install(m_adb, serial, [this](bool ok, const QString &text) {
+                    if (!ok)
+                        notify(QStringLiteral("中文输入插件未能启用"), text, true);
+                    else if (m_statusPage)
+                        m_statusPage->appendLog(QStringLiteral("中文输入插件已启用"));
+                });
             });
         }
         notify(QStringLiteral("投屏已开始"), QStringLiteral("左键拖动即可操作手机"));
@@ -263,6 +268,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_stage->setIdle(true);
         m_stage->setOffline(false);
         // 停止后别留在最后一帧：HUD 已经写「待机」，画面还挂着手机桌面会自相矛盾
+        m_nv12Frame.reset();
         m_stage->view()->clearFrame();
         if (m_fullView)
             m_fullView->clearFrame();
@@ -299,6 +305,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_stage->setIdle(true);
         m_stage->setOffline(true);
         m_stage->setOfflineText(reason);
+        m_nv12Frame.reset();
         m_stage->view()->clearFrame();
         if (m_controlPage)
             m_controlPage->refreshImeState();
@@ -1407,9 +1414,15 @@ void MainWindow::placeHud()
     const int h = qMax(24, hs.height());
     // 贴工具轨那一侧：状态栏在左就靠画面左，挪到右侧就跟着靠画面右；垂直贴画面底
     const int x = Settings::sidebarRight() ? (sr.right() - w - pad) : (sr.left() + pad);
-    m_hud->setGeometry(qMax(sr.left(), x), sr.bottom() - h - 8, w, h);
-    m_hud->show();
-    m_hud->raise();
+    const QRect g(qMax(sr.left(), x), sr.bottom() - h - 8, w, h);
+    // 每 900 ms 的定时刷新里，位置/文本没变就别反复 setGeometry/show/raise：
+    // 这些调用会碰合成器重排，是「安静画面也有周期性小抖动」的隐性来源之一
+    if (m_hud->geometry() != g)
+        m_hud->setGeometry(g);
+    if (!m_hud->isVisible()) {
+        m_hud->show();
+        m_hud->raise();
+    }
 }
 
 void MainWindow::toggleImmersive()
@@ -1484,8 +1497,8 @@ void MainWindow::enterFullscreen()
     m_fullView->setVideoSize(QSize(m_session->videoWidth(), m_session->videoHeight()));
     m_fullView->setViewRotation(m_viewRotation);
     m_fullView->setViewMirrored(m_viewMirrored);
-    if (!m_nv12Size.isEmpty())
-        m_fullView->setNv12(m_nv12Y, m_nv12U, m_nv12V, m_nv12Size.width(), m_nv12Size.height());
+    if (m_nv12Frame)
+        m_fullView->setNv12(m_nv12Frame);
     lay->addWidget(m_fullView);
 
     auto *esc = new QShortcut(QKeySequence(Qt::Key_Escape), m_fullWindow);

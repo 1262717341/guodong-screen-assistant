@@ -1,5 +1,7 @@
 #pragma once
 
+#include "VideoFrame.h"
+
 #include <QHash>
 #include <QImage>
 #include <QMainWindow>
@@ -123,8 +125,7 @@ private:
     bool m_viewMirrored = false;
     bool m_soundOff = false;
     bool m_audioMuted = false;    // 电脑端播放是否静音（「声音」按钮控制）；与手机静音 m_soundOff 分开
-    QByteArray m_nv12Y, m_nv12U, m_nv12V;
-    QSize m_nv12Size;
+    Nv12FramePtr m_nv12Frame;     // 最新一帧（进全屏时直接复用，不再拷贝平面）
 
     QTimer *m_pollTimer = nullptr;
     QTimer *m_hudTimer = nullptr;
