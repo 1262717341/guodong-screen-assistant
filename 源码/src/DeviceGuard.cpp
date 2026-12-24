@@ -7,28 +7,34 @@
 #include <QPointer>
 #include <QProcess>
 #include <QStringList>
-
-#ifdef Q_OS_WIN
-#include <windows.h>
-#endif
+#include <QTimer>
 
 namespace DeviceGuard {
 
 namespace {
 
+constexpr int kHeartbeatIntervalMs = 2000;
+
+QString pendingRaw()
+{
+    return Settings::pendingScreenTimeout();
+}
+
+QTimer *heartbeatTimer()
+{
+    static QTimer *timer = nullptr;
+    if (!timer) {
+        timer = new QTimer;
+        timer->setInterval(kHeartbeatIntervalMs);
+    }
+    return timer;
+}
+
 QPointer<AdbManager> g_adb;
 QString g_serial;
 QString g_session;
-// 常驻的手机端心跳循环：整场投屏只起一个 adb.exe，2 秒一次的节拍全在手机 sh 里跑。
-// 旧实现是 PC 每 2 秒起一次 adb.exe + 手机端跑两次 Java `am`（app_process），
-// 每次都要冷启动一个 JVM，正好每 2 秒在手机上制造一次掉帧、在 PC 上阻塞一次 GUI 线程。
-QProcess *g_loop = nullptr;
-#ifdef Q_OS_WIN
-// 把常驻 adb 子进程放进「父进程关闭即整组终止」的 Job：主程序哪怕被强杀/崩溃，
-// 系统也会收走 adb.exe，手机端心跳立刻中断，看门狗 5 秒后照常恢复输入法与息屏设置。
-// 否则孤儿 adb.exe 会继续替死掉的电脑端发心跳，看门狗永远不触发。
-HANDLE g_job = nullptr;
-#endif
+bool g_busy = false;
+int g_gen = 0;
 
 int parsePendingInt(const QString &raw, const QString &serial, bool allowZero)
 {
@@ -52,34 +58,17 @@ int pendingStayOnFor(const QString &serial)
 {
     const int v = parsePendingInt(Settings::pendingStayOn(), serial, true);
     // 7 是 scrcpy-server 的 stay_awake 写进去的值（AC|USB|无线全开），不是用户原值。
-    // 早先某次异常退出把 7 记成了 pending，之后每次恢复都写回 7，等于永久污染；
-    // 这里把 7 统一当作原值 0（Android 默认关闭充电常亮）处理并会在恢复后清掉记录。
+    // 早先异常退出可能把 7 记成 pending，之后每次恢复都写回 7，等于永久污染；
+    // 统一当作原值 0（Android 默认关闭充电常亮）处理，并在恢复后清掉记录。
     if (v == 7)
         return 0;
     return v;
 }
 
-QString pendingRaw()
-{
-    return Settings::pendingScreenTimeout();
-}
-
-int pendingTimeoutRaw(const QString &serial)
-{
-    return parsePendingInt(pendingRaw(), serial, false);
-}
-
-QString shellQuote(const QString &s)
-{
-    QString q = s;
-    q.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
-    return QLatin1Char('\'') + q + QLatin1Char('\'');
-}
-
 QString restoreCommandFor(const QString &serial)
 {
     QStringList cmds;
-    const int ms = pendingTimeoutRaw(serial);
+    const int ms = pendingTimeoutFor(serial);
     if (ms > 0)
         cmds << QStringLiteral("settings put system screen_off_timeout %1").arg(ms);
     const int stay = pendingStayOnFor(serial);
@@ -88,26 +77,25 @@ QString restoreCommandFor(const QString &serial)
     return cmds.join(QStringLiteral("; "));
 }
 
-// 用 /system/bin/cmd（原生 binder 客户端）代替 am：不启动 app_process，手机端几乎零开销
 QString heartbeatCommand(bool beat)
 {
     QStringList parts;
     // ① 新版插件（v5.2.2+）：WatchdogService 导出，shell 直接拉起前台服务，不受 Android 12+
     //    「后台不能启动前台服务」限制；服务已运行时重复 start 只是再送一次 onStartCommand。
-    QString svc = QStringLiteral("cmd activity start-foreground-service -n com.scrcpy.imeassistant/.WatchdogService");
+    QString svc = QStringLiteral("am start-foreground-service -n com.scrcpy.imeassistant/.WatchdogService");
     // ② 兼容旧版插件（v5.2.1）：它只注册了导出的 HeartbeatReceiver 广播，这里照样发一份，
     //    让未升级的插件至少能按原逻辑工作；新版同时还能在广播里直接落盘 Prefs。
-    QString bcast = QStringLiteral("cmd activity broadcast -n com.scrcpy.imeassistant/.HeartbeatReceiver "
+    QString bcast = QStringLiteral("am broadcast -n com.scrcpy.imeassistant/.HeartbeatReceiver "
                                    "-a com.scrcpy.ime.HEARTBEAT");
     if (beat) {
         const QString ime = ImeHelper::pendingFor(g_serial);
-        const int timeout = pendingTimeoutRaw(g_serial);
-        const QString extraSession =
-            QStringLiteral(" --es session %1 --ez beat true").arg(shellQuote(g_session));
+        const int timeout = pendingTimeoutFor(g_serial);
+        const QString extraSession = QStringLiteral(" --es session %1 --ez beat true").arg(g_session);
         svc += extraSession;
         bcast += extraSession;
         if (!ime.isEmpty()) {
-            const QString e = QStringLiteral(" --es ime %1").arg(shellQuote(ime));
+            const QString e = QStringLiteral(" --es ime '%1'")
+                                  .arg(QString(ime).replace(QLatin1Char('\''), QStringLiteral("'\\''")));
             svc += e;
             bcast += e;
         }
@@ -131,25 +119,26 @@ QString heartbeatCommand(bool beat)
     return parts.join(QStringLiteral("; "));
 }
 
-void killLoop()
+void sendOnce(bool beat)
 {
-#ifdef Q_OS_WIN
-    if (g_job) {
-        // KILL_ON_JOB_CLOSE：关掉句柄即连带结束 adb.exe
-        CloseHandle(g_job);
-        g_job = nullptr;
-    }
-#endif
-    if (!g_loop)
+    if (!g_adb || g_serial.isEmpty())
         return;
-    QProcess *p = g_loop;
-    g_loop = nullptr;
-    p->disconnect();
-    if (p->state() != QProcess::NotRunning) {
-        p->kill();
-        p->waitForFinished(200);
-    }
-    delete p;
+    if (g_busy)
+        return;
+    g_busy = true;
+    const int gen = g_gen;
+    AdbManager *adb = g_adb;
+    adb->shell(g_serial, heartbeatCommand(beat),
+               [gen](bool, const QByteArray &, const QByteArray &) {
+                   if (gen == g_gen)
+                       g_busy = false;
+               },
+               5000);
+}
+
+void onTick()
+{
+    sendOnce(true);
 }
 
 } // namespace
@@ -176,7 +165,7 @@ void snapshotScreenTimeoutBlocking(const QString &serial, bool enabled)
     const int ms = lines.value(0).trimmed().toInt(&ok);
     // 2147483647（或其它接近 INT_MAX 的值）是 scrcpy-server 常亮写进去的，不是用户原值，
     // 把它当快照保存下来等于把污染值永久化。
-    if (ok && ms > 0 && ms < 2000000000 && pendingTimeoutRaw(serial) <= 0)
+    if (ok && ms > 0 && ms < 2000000000 && pendingTimeoutFor(serial) <= 0)
         Settings::setPendingScreenTimeout(serial + QLatin1Char('|') + QString::number(ms));
     bool ok2 = false;
     const int stay = lines.value(1).trimmed().toInt(&ok2);
@@ -189,7 +178,7 @@ void snapshotScreenTimeoutBlocking(const QString &serial, bool enabled)
 
 int pendingTimeoutFor(const QString &serial)
 {
-    return pendingTimeoutRaw(serial);
+    return parsePendingInt(pendingRaw(), serial, false);
 }
 
 void restoreScreenTimeout(AdbManager *adb, const QString &serial,
@@ -242,46 +231,27 @@ bool restoreScreenTimeoutBlocking(const QString &serial)
 
 void startHeartbeat(AdbManager *adb, const QString &serial, const QString &session)
 {
-    killLoop();
+    ++g_gen;
+    g_busy = false;
     g_adb = adb;
     g_serial = serial;
     g_session = session.isEmpty() ? QStringLiteral("session") : session;
-    if (!adb || serial.isEmpty())
-        return;
-
-    const QString script = QStringLiteral("while true; do %1; sleep 2; done").arg(heartbeatCommand(true));
-
-    auto *proc = new QProcess;
-    g_loop = proc;
-    proc->setProgram(AdbManager::adbPath());
-    proc->setArguments({QStringLiteral("-s"), serial, QStringLiteral("shell"), script});
-    proc->setStandardOutputFile(QProcess::nullDevice());
-    proc->setStandardErrorFile(QProcess::nullDevice());
-#ifdef Q_OS_WIN
-    if (!g_job) {
-        g_job = CreateJobObjectW(nullptr, nullptr);
-        if (g_job) {
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &info, sizeof(info));
-        }
+    QTimer *timer = heartbeatTimer();
+    timer->stop();
+    QObject::disconnect(timer, nullptr, nullptr, nullptr);
+    QObject::connect(timer, &QTimer::timeout, timer, []() { onTick(); });
+    if (adb && !serial.isEmpty()) {
+        timer->start();
+        sendOnce(true);   // 立即发一次，缩短插件布防前的空窗
     }
-    QObject::connect(proc, &QProcess::started, proc, [proc]() {
-        if (g_loop != proc || !g_job || proc->processId() == 0)
-            return;
-        HANDLE h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(proc->processId()));
-        if (h) {
-            AssignProcessToJobObject(g_job, h);
-            CloseHandle(h);
-        }
-    });
-#endif
-    proc->start();
 }
 
 void stopHeartbeat(AdbManager *adb, const QString &serial, bool disarm)
 {
-    killLoop();
+    QTimer *timer = heartbeatTimer();
+    timer->stop();
+    ++g_gen;
+    g_busy = false;
     if (disarm && adb && !serial.isEmpty()) {
         const QString cmd = heartbeatCommand(false);
         adb->shell(serial, cmd, nullptr, 5000);

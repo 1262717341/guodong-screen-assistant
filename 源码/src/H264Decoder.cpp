@@ -57,10 +57,6 @@ bool isKeyFrame(const QByteArray &d)
     return false;
 }
 
-// 队列最多容忍的积压帧数：约 24 帧，足够吸收每秒一颗大 IDR 关键帧造成的解码尖峰
-// （不会把尖峰误判成积压而丢帧重请 IDR，反而制造二次卡顿）；真出现持续积压时再丢到下一颗关键帧。
-constexpr int kMaxQueue = 24;
-
 // 优先让 FFmpeg 使用 D3D11VA 硬解（原始分辨率 1200×2608 下软解单颗 IDR 约 30–35 ms，
 // 正好每秒制造一次掉帧）；硬解不可用时自动回退到软解。
 enum AVPixelFormat preferD3D11Format(AVCodecContext *, const enum AVPixelFormat *formats)
@@ -121,31 +117,18 @@ void H264Decoder::deliverFrame()
         emit nv12Ready(frame);
 }
 
-void H264Decoder::requestKeyFrame()
-{
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const qint64 last = m_lastKeyReqMs.loadAcquire();
-    if (last != 0 && now - last < 400)
-        return;
-    if (!m_lastKeyReqMs.testAndSetOrdered(last, now))
-        return;
-    qDebug().noquote() << QStringLiteral("[诊断] 帧队列积压，请求手机立即补关键帧（累计丢帧 %1）")
-                              .arg(m_dropped.loadAcquire());
-    emit keyFrameRequested();
-}
-
 void H264Decoder::push(const char *data, int size)
 {
     if (!data || size <= 0)
         return;
-    bool askKey = false;
     {
         QMutexLocker lock(&m_mutex);
         // H.264 帧间有依赖：压缩包不能随便丢，丢一个 P 帧后面全花。
-        // 积压时先找队列里最后一个关键帧，只丢掉它之前的旧帧，从这颗关键帧起解；
-        // 队列里只有开头的关键帧、后面全是 P 帧且已经超过上限时，清空队列并立刻
-        // 请求服务端补一颗 IDR（scrcpy RESET_VIDEO），不必干等下一颗定时关键帧。
-        if (m_queue.size() >= kMaxQueue) {
+        // 积压时先找队列里最后一个关键帧，只丢掉它之前的旧帧，下一帧直接从这颗关键帧起解；
+        // 队列里完全没有关键帧（或积压大到离谱）才清空并等待下一个 IDR。
+        // 注：不主动向服务端发 RESET_VIDEO——实测在手机高帧率场景下频繁重请 IDR 会触发
+        // 编码器反复重启，反而造成每秒级别的卡顿；scrcpy 默认每秒都有定时 IDR，等下一颗即可。
+        if (m_queue.size() > 12) {
             int keepFrom = -1;
             for (int i = m_queue.size() - 1; i >= 0; --i) {
                 if (isKeyFrame(m_queue.at(i))) {
@@ -153,7 +136,7 @@ void H264Decoder::push(const char *data, int size)
                     break;
                 }
             }
-            if (keepFrom > 0) {
+            if (keepFrom > 0 && m_queue.size() <= 24) {
                 for (int i = 0; i < keepFrom; ++i) {
                     m_queue.dequeue();
                     if (!m_arriveQ.isEmpty())
@@ -162,12 +145,11 @@ void H264Decoder::push(const char *data, int size)
                 m_dropped.fetchAndAddRelaxed(keepFrom);
                 // run() 见到 needKey 会先 flush 解码器，再从队首这颗关键帧重新起解
                 m_needKey.storeRelease(1);
-            } else {
+            } else if (keepFrom != 0 || m_queue.size() > 24) {
                 m_dropped.fetchAndAddRelaxed(m_queue.size());
                 m_queue.clear();
                 m_arriveQ.clear();
                 m_needKey.storeRelease(1);
-                askKey = true;
             }
         }
         QByteArray au(size, Qt::Uninitialized);
@@ -178,8 +160,6 @@ void H264Decoder::push(const char *data, int size)
         m_arriveQ.enqueue(m_clock.isValid() ? m_clock.elapsed() : 0);
         m_wait.wakeOne();
     }
-    if (askKey)
-        requestKeyFrame();
 }
 
 void H264Decoder::push(const QByteArray &accessUnit)
@@ -334,7 +314,6 @@ void H264Decoder::run()
         // 必须等到下一个 IDR 再重新起解。这些被跳过的帧同样是丢掉，计入丢帧统计。
         if (m_needKey.loadAcquire() && !key) {
             m_dropped.fetchAndAddRelaxed(1);
-            requestKeyFrame();   // 节流后重复请求，缩短恢复窗口
             continue;
         }
         if (m_needKey.loadAcquire() && key) {
@@ -359,7 +338,6 @@ void H264Decoder::run()
         if (sendRet < 0 && sendRet != AVERROR(EAGAIN)) {
             // 坏包：要求回到关键帧重新起解，而不是带着坏参考帧继续往下解
             m_needKey.storeRelease(1);
-            requestKeyFrame();
             continue;
         }
 

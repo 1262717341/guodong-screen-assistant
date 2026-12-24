@@ -34,8 +34,6 @@ public:
     void flushQueue();
     // 队列满时丢掉的帧数（整场累计，线程安全）
     int droppedFrames() const { return m_dropped.loadAcquire(); }
-    // 连续积压/解码出错时由解码器主动要求服务端立刻补一颗 IDR（节流）
-    void requestKeyFrame();
 
 signals:
     // y: w×h，u/v: (w/2)×(h/2)
@@ -43,7 +41,6 @@ signals:
     void sizeChanged(int width, int height);
     void decodeError(const QString &message);
     void logInfo(const QString &message);
-    void keyFrameRequested();
 
 protected:
     void run() override;
@@ -67,7 +64,6 @@ private:
     QAtomicInt m_dropped{0};
     QAtomicInt m_needKey{0};   // 需要从下一个 IDR 重新起解（丢包/坏包后）
     QAtomicInt m_frameRate{30};
-    QAtomicInteger<qint64> m_lastKeyReqMs{0};
 
     // 延迟诊断：包从到达解码器到被解出来的停留时长（毫秒）。
     QElapsedTimer m_clock;

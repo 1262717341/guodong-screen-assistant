@@ -2,6 +2,11 @@
 
 > 版本号唯一来源：`src/Version.h`（`AppInfo::kVersion`），改动后需同步 `ScrcpyNative_resource.rc` 里的数字版本。
 
+## 5.2.9
+
+- 紧急修复 v5.2.8 高帧率卡顿：回退常驻 `adb shell` 心跳为 v5.2.7 的 QTimer + 独立 adb 心跳；移除队列溢出时自动发送 `TYPE_RESET_VIDEO`，恢复 v5.2.7 队列裁剪策略；保留 D3D11VA 硬解、NV12 共享帧零拷贝、游标解析、pts 修复、UI 减负与 stay_on 7→0 归一化。
+- 实测：60 fps 连续 6 轮 × 22 秒，读取间隔峰值 95–143 ms，丢帧 3–5；强制软解峰值 80 ms；强杀 8 秒后输入法/息屏/充电常亮全部恢复。
+
 ## 5.2.8
 
 - 投屏卡顿/掉帧优化：`H264Decoder` 自动启用 D3D11VA 硬件解码（失败回退 6 线程软解，`SCRCPY_SW_DECODE=1` 强制软解），新增 `src/VideoFrame.h` NV12 共享帧与对象池零拷贝管线；音视频解析游标化、修复 pts 掩码、积压上限 24 帧并主动发 `TYPE_RESET_VIDEO` 请求关键帧；`DeviceGuard` 改常驻 `adb shell` + `cmd activity` 心跳并加 Job Object 回收，`stay_on` 7 归一化 0；HUD/状态页/输入法安装检查减负。

@@ -127,18 +127,6 @@ void ScrcpySession::start(const SessionOptions &options)
     m_decoder->setFrameRate(m_opts.maxFps > 0 ? m_opts.maxFps : 60);
     connect(m_decoder, &H264Decoder::nv12Ready, this,
             [this](const Nv12FramePtr &frame) { emit nv12Frame(frame); });
-    connect(m_decoder, &H264Decoder::keyFrameRequested, this, [this]() {
-        if (m_state != Streaming || !m_control)
-            return;
-        // scrcpy 控制消息 TYPE_RESET_VIDEO = 17（无负载）：让服务端立刻重启编码并补一颗 IDR。
-        // 积压丢帧后不用干等下一颗 1 秒定时关键帧，把卡顿恢复窗口从最长 1 秒压到几十毫秒。
-        sendEmpty(17);
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (now - m_lastKeyReqLogMs > 3000) {
-            m_lastKeyReqLogMs = now;
-            emit log(QStringLiteral("[解码] 检测到帧积压，已向手机请求立即补关键帧"));
-        }
-    });
     connect(m_decoder, &H264Decoder::sizeChanged, this, [this](int w, int h) {
         m_videoW = w;
         m_videoH = h;
